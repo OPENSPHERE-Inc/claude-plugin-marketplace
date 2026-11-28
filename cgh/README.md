@@ -230,9 +230,34 @@ drafts one reply per comment, with what was done and the commit, with the fact t
 is no longer in the code, or with why no change was made.
 It shows them and posts on your instruction.
 
-- At the confirmation, you can exclude findings from the fixes: their replies say why, from the
-  reason you give.
-- When the triage leaves nothing to fix, it skips the confirmation and goes on to the replies.
+- At the confirmation, you can change the decision on any finding in your own words, to a fix, a
+  `FIXME` in place of the fix, or no fix, and say how to fix it or what its `FIXME` says.
+  - A finding you exclude from the fixes gets a reply that says why, from the reason you give.
+  - A Won't Fix or downgraded finding can come back to the fixes, as a fix or as a `FIXME` left
+    in place of the fix. It follows what you say about how to fix it or what the `FIXME` says;
+    when you say nothing about that, the fix is worked out from the finding and the code.
+  - A finding already to be fixed follows what you say about how to fix it or what its
+    `FIXME` says where that differs from the estimate's plan or its ADR file, and keeps the rest
+    of the plan.
+  - You can switch a finding between a fix and a `FIXME` in place of the fix. The estimate's plan
+    no longer applies: the finding follows what you say about how to fix it or what the `FIXME`
+    says, and when you say nothing about that, the fix is worked out from the finding and the code.
+  - You can name the agent that fixes a finding. Without one, a finding keeps the agent the
+    triage chose, and one the triage chose none for gets the agent best suited to the fix among
+    the agents available in your session, judged from the fix and each agent's description, or
+    `general-purpose` when none suits it. The renewed confirmation shows the agent chosen, so you
+    can name another.
+- When your words change anything or leave a decision open, the skill asks again before the
+  fixes:
+  - It shows each finding whose decision it has changed since the confirmation began, whose agent
+    you named, or whose fix or `FIXME` you described, with its decision and, for a finding to be
+    fixed, the agent that fixes it, beside what it passes to the fixes from your words.
+  - It names each finding whose decision your words leave open, as when you only describe the fix
+    of a finding not to be fixed.
+  - It goes on only when you tell it to in a later message, not in the words that made it ask
+    again.
+- When the triage leaves nothing to fix, the confirmation says so and asks whether to go on to
+  the replies or which findings to fix.
 - `--no-confirm` goes from the triage to the fixes without stopping. Replies still wait for your
   instruction, with or without it.
   - Anyone who can comment on the pull request can put text into the findings, and the
@@ -352,9 +377,14 @@ request you trust, or in a sandbox. See the [creview README](../creview/README.m
 Passed to `/creview:triage`, it lets the estimate record design decisions as ADR files next to
 the review document. They stay local and are not posted. With `/cgh:respond`, the confirmation
 after the triage names them so that you can edit them before the fixes, and `/creview:respond`
-reads them. `--no-confirm` skips that chance. `/cgh:respond` also passes `--adr` to
-`/creview:respond`, so that a design decision made while fixing gets an ADR file too. With
-`/cgh:gate`, they go next to the merged review document, named after its finding IDs.
+reads them. `--no-confirm` skips that chance. At the confirmation, when you bring a finding back
+to the fixes or switch it between a fix and a `FIXME`, its fix reads no ADR file, so say in words
+the fix you want. For a finding that stays to be fixed, what you say about how to fix it prevails
+over the decision its ADR file records, and the fix records in that file where it departs from
+the decision.
+`/cgh:respond` also passes `--adr` to `/creview:respond`, so that a design decision made while
+fixing gets an ADR file too. With `/cgh:gate`, they go next to the merged review document, named
+after its finding IDs.
 
 ## How state is kept
 
