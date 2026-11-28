@@ -243,10 +243,15 @@ It shows them and posts on your instruction.
     no longer applies: the finding follows what you say about how to fix it or what the `FIXME`
     says, and when you say nothing about that, the fix is worked out from the finding and the code.
   - You can name the agent that fixes a finding. Without one, a finding keeps the agent the
-    triage chose, and one the triage chose none for gets the agent best suited to the fix among
-    the agents available in your session, judged from the fix and each agent's description, or
-    `general-purpose` when none suits it. The renewed confirmation shows the agent chosen, so you
-    can name another.
+    triage chose.
+    - For a finding the triage chose none for, the skill picks an agent the way the creview
+      triage does: among the agents in your project's `.claude/agents/`, in `~/.claude/agents/`,
+      and those creview bundles as selection candidates, in that order of precedence, the one
+      whose description best fits the finding and what you said about how to fix it or what its
+      `FIXME` says, or `general-purpose` when none fits.
+      See [Reviewer / fixer agents](../creview/README.md#reviewer--fixer-agents) in the creview
+      README.
+    - The renewed confirmation shows the agent chosen, so you can name another.
 - When your words change anything or leave a decision open, the skill asks again before the
   fixes:
   - It shows each finding whose decision it has changed since the confirmation began, whose agent
