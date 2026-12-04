@@ -44,8 +44,12 @@ wrong about the problem's cause, location, or effect.
   With `--force-comment`, always Comment. It makes no LGTM judgment.
 - **Content**: each comment holds the severity and finding ID (`Critical C-1`, `Major M-1`,
   `Minor mi-1`), the finding's category tags from the review document (`[Bug/Security]`), the
-  finding, and the estimate's recommendation, summarized for people. Cost, signals, and reviewer
-  agents are left out.
+  finding, and a recommendation when a fix is proposed. Cost, signals, and reviewer agents are
+  left out.
+  - The finding is rewritten for the pull request's author into what is wrong and why, in a few
+    sentences, with no fix in it. The review document keeps the details.
+  - The recommendation is the only place for the fix: its direction and why, drawn from the
+    estimate's plan and any fix the finding proposed, with no steps or code.
 - **Posted by default**: findings triaged Will Fix, including a Critical or Major finding the
   estimate downgraded, since the problem stays in the code.
   - Info, Won't Fix, and a downgraded Minor finding stay out unless you ask for them. The
@@ -335,7 +339,20 @@ reason flawed, `/cgh:respond` can answer again, with a fix or with a new reason.
 
 Comments and replies go out in the language of the pull request's description. The preview
 stays in the language you write in, and when the wording that goes out differs, the skill shows
-that as well. Findings already in the description's language go out untranslated.
+that as well.
+
+For posting, the skill rewrites the following text from the review documents, even when it is
+already in the description's language:
+
+- Each finding `/cgh:review` or `/cgh:gate` posts, as described under [`/cgh:review`](#cghreview).
+- The note on each earlier finding's result in a `/cgh:gate` review body.
+- The note on each verification result in a `/cgh:resolve` reply. The heading, the result with
+  its commit, and any quote stay as written.
+
+The preview shows the rewritten wording. The local review documents keep the details.
+
+Japanese sentences in comments and replies are written in the です・ます style, apart from quotes
+and code.
 
 ## `--adversarial`
 
