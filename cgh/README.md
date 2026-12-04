@@ -50,9 +50,10 @@ wrong about the problem's cause, location, or effect.
     the author needs to follow it and no fix in it. The review document keeps the details.
   - The recommendation is the only place for the fix. Drawn from the estimate's plan and any fix
     the finding proposed, it states the fix itself concisely, as what is done, with no reason,
-    steps, or code, and may add what the spot of the problem becomes. For a `FIXME` the estimate
-    leaves in place of the fix, it states the `FIXME` and what it records; for a finding the
-    estimate downgraded, it states that the code stays as it is in the pull request.
+    steps, or code, and may add what the spot of the problem becomes or how it behaves after the
+    fix. For a `FIXME` the estimate leaves in place of the fix, it states the `FIXME` and what it
+    records; for a finding the estimate downgraded, it states that the code stays as it is in the
+    pull request.
 - **Posted by default**: findings triaged Will Fix, including a Critical or Major finding the
   estimate downgraded, since the problem stays in the code.
   - Info, Won't Fix, and a downgraded Minor finding stay out unless you ask for them. The
