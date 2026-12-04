@@ -204,6 +204,8 @@ metadata line holds kind, or a replies file, a record file whose metadata line h
 reply records {kind: thread|review|issue_comment|issue, target_id, finding_ids, body, post_body,
 selected (default true), verified, and, from replies, commit and results}. For a draft,
 wording_missing holds what wording would print as missing, an empty recommendation or not.
+With none missing, a draft is refused, with nothing written, when what goes out would show other
+blocking marks than the draft's, as wording checks, under the selection and wording it holds then.
 post_differs holds the IDs of what goes out in other wording than the preview's, a reply with no
 finding IDs by its kind and target, verdict_labels for the verdict heading, and overview for the
 overview. Findings not posted are listed with Critical and Major first, marked. A reply shows a
@@ -213,7 +215,8 @@ For a gate draft, it first waits for GitHub to compute whether the pull request 
 records the verdict it shows as previewed_verdict.
 
 post: sends it. A review needs its wording and its head unchanged, is sent as one pending
-review, and cannot be sent twice. A gate draft also needs its verdict to match
+review, and cannot be sent twice. Before anything goes out, it is refused as preview refuses a
+draft that would show other blocking marks. A gate draft also needs its verdict to match
 previewed_verdict, its merge base unchanged, and its since still the commit since picks, and gives
 BLOCK when a selected finding or an earlier finding still open is blocking, or the pull request has
 merge conflicts. When a call fails, the review's state decides:
@@ -2006,6 +2009,8 @@ def cmd_preview(pr_url, path):
     pr = checked_pr(pr_url)
     data = read_post_file(path)
     if is_draft(data):
+        if not wording_missing(data):
+            check_marks(data)
         view = view_for_draft(pr, data)
         text, summary = preview_review(data, view, False)
         post_text, _ = preview_review(data, view, True)
@@ -2292,6 +2297,7 @@ def post_review(pr, path, draft):
     missing = wording_missing(draft)
     if not draft.get("comment_lang") or missing:
         raise Error(f"the wording is not complete, run gh-review.py wording first: {missing}")
+    check_marks(draft)
     previewed = draft.get("previewed_verdict")
     if draft["kind"] == "gate" and previewed != plan["verdict"]:
         shown = f"the preview showed {previewed}" if previewed else "no preview was made"

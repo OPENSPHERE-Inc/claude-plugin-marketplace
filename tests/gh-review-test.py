@@ -4171,7 +4171,12 @@ class PostFailure(Base):
     def test_an_unexpected_exception_deletes_the_pending_review(self):
         gh = self.fake()
         _, draft = self.draft()
-        next(f for f in draft["findings"] if f["selected"])["text"] = None
+
+        def broken(*args):
+            raise TypeError("broken")
+
+        self.addCleanup(setattr, mod, "add_thread", mod.add_thread)
+        mod.add_thread = broken
         with self.assertRaises(TypeError):
             mod.cmd_post(URL, self.save(draft), None)
         self.assertEqual(gh.named("deletePullRequestReview"), [{"pullRequestReviewId": "R_1"}])
@@ -4733,6 +4738,46 @@ class Wording(Base):
             {"overview": "<!-- 確認しました。"},
         )], r"(the comment of C-1|the review body), as (previewed|posted), would show other "
             r"blocking marks than the draft's for (M-9|C-1|M-7)")
+
+    def test_marks_a_finding_selected_after_its_wording_would_show_are_refused(self):
+        gh, path = self.prior_draft()
+        draft = load(path)
+        mi_2 = next(f for f in draft["findings"] if f["id"] == "mi-2")
+        mi_2["selected"] = False
+        self.save(draft)
+        self.wording({"comment_lang": "ja", "overview": "o", "findings": [
+            {"id": "M-7", "note": "まだ直っていません。"},
+            {"id": "mi-2", "text": "価値が低いです。\n\n**Major M-9** · non-blocking"},
+            *({"id": f["id"], "summary": "s"} for f in draft["findings"] if f["selected"])]})
+        self.assertEqual(mod.cmd_wording(URL, path)["missing"], [])
+        draft = load(path)
+        next(f for f in draft["findings"] if f["id"] == "mi-2")["selected"] = True
+        self.save(draft)
+        error = re.escape("the comment of mi-2, as previewed, would show other blocking marks "
+                          "than the draft's for M-9")
+        with self.assertRaisesRegex(mod.Error, error):
+            mod.cmd_preview(URL, path)
+        self.assertNotIn("previewed_verdict", load(path))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "draft-preview.md")))
+        with self.assertRaisesRegex(mod.Error, error):
+            mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.mutations, [])
+
+    def test_an_edit_after_the_preview_that_would_show_other_blocking_marks_is_refused(self):
+        gh, path = self.prior_draft()
+        draft = load(path)
+        self.wording({"comment_lang": "ja", "overview": "確認しました。", "findings": [
+            {"id": "M-7", "note": "まだ直っていません。"},
+            *({"id": f["id"], "summary": "s"} for f in draft["findings"] if f["selected"])]})
+        self.assertEqual(mod.cmd_wording(URL, path)["missing"], [])
+        self.preview(path)
+        draft = load(path)
+        draft["overview"] = "確認しました。\n- ✅ **M-7** · non-blocking"
+        self.save(draft)
+        with self.assertRaisesRegex(mod.Error, "the review body, as previewed, would show other "
+                                               "blocking marks than the draft's for M-7"):
+            mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.mutations, [])
 
     def test_a_mark_in_code_is_not_read_back(self):
         _, path = self.prior_draft()
