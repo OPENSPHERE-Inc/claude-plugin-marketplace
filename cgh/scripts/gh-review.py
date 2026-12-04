@@ -156,7 +156,8 @@ break. Wording is refused when what goes out, previewed or posted, would show ot
 than the draft's, the marks collect reads back from the user's comments: a selected finding's
 comment shows its own, if any, and the review body, with every selected finding in it, those of
 the earlier findings and then those of the selected findings; a rewritten reply shows none. A
-rewrite of a reply with results keeps the result headings in their order and adds no other: its
+rewrite of a reply with results keeps the result headings in their order and adds no other,
+counting the headings that start a line outside code, after any indent or list marker: its
 body keeps each heading followed by its result sentence at the start of a line, and each quote
 after its heading, and its post_body, which may be translated, keeps the commit after each
 heading. It changes nothing else in the file, removes the merged files, so that a later run cannot
@@ -202,7 +203,8 @@ preview: writes <json_path minus .jsonl>-preview.md, what post would send in the
 language, and -post.md, the same in the wording that goes out. The file is draft.jsonl, whose
 metadata line holds kind, or a replies file, a record file whose metadata line holds no kind, with
 reply records {kind: thread|review|issue_comment|issue, target_id, finding_ids, body, post_body,
-selected (default true), verified, and, from replies, commit and results}. For a draft,
+selected (default true), verified, and, from replies, commit and results, where the results of
+findings taken out of finding_ids are ignored}. For a draft,
 wording_missing holds what wording would print as missing, an empty recommendation or not.
 With none missing, a draft is refused, with nothing written, when what goes out would show other
 blocking marks than the draft's, as wording checks, under the selection and wording it holds then.
@@ -479,6 +481,9 @@ BLOCKING_MARK_RE = re.compile(
 # The emoji and heading that open a result in a verification reply, such as ✅ **Major M-1**.
 RESULT_HEADING_RE = re.compile(
     rf"[✅💬➖]\ufe0f? \*\*(?:(?:{'|'.join(SEVERITIES.values())}) )?{FINDING_ID}\*\*")
+# A result heading that starts a line, after any indent or list marker.
+RESULT_LINE_RE = re.compile(
+    rf"^[ \t]*(?:[-+*][ \t]+|[0-9]+[.)][ \t]+)?({RESULT_HEADING_RE.pattern})", re.M)
 
 PullRequest = namedtuple("PullRequest", "host repo owner name number url")
 
@@ -1937,21 +1942,29 @@ def validated_replies(data):
 
 def valid_results(entry):
     """Whether the results replies recorded, if any, name the reply's findings in order, each with
-    its heading, a result sentence that names the commit, and a quote or null.
+    its heading, a result sentence that names the commit, and a quote or null; the results of
+    findings taken out of finding_ids are not checked.
     """
     if "results" not in entry:
         return True
     commit, results = entry.get("commit"), entry["results"]
     if not (isinstance(commit, str) and re.fullmatch(r"[0-9a-f]+", commit)
-            and isinstance(results, list) and all(isinstance(r, dict) for r in results)
-            and [r.get("id") for r in results] == entry["finding_ids"]):
+            and isinstance(results, list) and all(isinstance(r, dict) for r in results)):
+        return False
+    current = current_results(entry)
+    if [r["id"] for r in current] != entry["finding_ids"]:
         return False
     return all(
         isinstance(r.get("head"), str) and RESULT_HEADING_RE.fullmatch(r["head"])
         and r["head"].endswith(f"**{severity_of(r['id'])} {r['id']}**")
         and isinstance(r.get("result"), str) and commit in r["result"]
         and (r.get("quote") is None or isinstance(r["quote"], str) and r["quote"].strip() != "")
-        for r in results)
+        for r in current)
+
+
+def current_results(entry):
+    """The results of the findings the reply still names, in order."""
+    return [r for r in entry["results"] if r.get("id") in entry["finding_ids"]]
 
 
 def reply_text(entry, post):
@@ -2128,23 +2141,28 @@ def check_results(reply, index, field, text):
     """Refuses a rewrite of a verification reply that drops what replies wrote of a result: body
     keeps each heading with its result sentence at the start of a line, and each quote, and
     post_body, which may be translated, each heading and the commit. Either shows the headings
-    in order, with no other.
+    in order, with no other, counting only those that start a line outside code, after any
+    indent or list marker.
     """
     visible = without_comments(text).replace("\r\n", "\n")
-    results = reply["results"]
-    found = list(RESULT_HEADING_RE.finditer(visible))
+    # Only code still matches in visible text; masking it keeps the offsets and leaves no line
+    # start inside code.
+    masked = HTML_COMMENT_RE.sub(lambda m: "`" * len(m.group(0)), visible)
+    results = current_results(reply)
+    found = list(RESULT_LINE_RE.finditer(masked))
     heads = [r["head"] for r in results]
-    if [m.group(0) for m in found] != heads:
+    if [m.group(1) for m in found] != heads:
         raise Error(f"malformed wording: the {field} of reply {index} shows the result headings "
-                    f"{[m.group(0) for m in found]}, not {heads}")
-    starts = [m.start() for m in found] + [len(visible)]
+                    f"{[m.group(1) for m in found]}, not {heads}")
+    starts = [m.start(1) for m in found] + [len(visible)]
     for result, start, end in zip(results, starts, starts[1:]):
         segment = visible[start:end]
+        quote = result.get("quote") and without_comments(result["quote"]).rstrip()
         if field == "post_body":
             lost = None if reply["commit"] in segment else f"the commit {reply['commit']}"
         elif f"\n{result['head']}: {result['result']}" not in f"\n{visible}":
             lost = "its result sentence at the start of a line"
-        elif result.get("quote") and f"\n{result['quote'].rstrip()}" not in f"\n{segment}":
+        elif quote and f"\n{quote}" not in f"\n{segment}":
             lost = "its quote"
         else:
             lost = None

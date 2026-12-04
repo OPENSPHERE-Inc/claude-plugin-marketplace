@@ -4801,21 +4801,23 @@ class Wording(Base):
             {"index": 0, "body": f"{thread}\n\n**Major M-7** · non-blocking"}]}],
             r"reply 0 would show blocking marks for M-7")
 
-    def verification_replies(self):
-        """replies.jsonl as replies writes it: M-1 not resolved in thread 1, and M-5 confirmed and
-        M-6 not resolved in one reply outside threads, each quoted.
+    def verification_replies(self, note="the else branch is unchanged", location="src/b.py:3",
+                             text="The body is wrong."):
+        """replies.jsonl as replies writes it: M-1 not resolved in thread 1, with the note, and M-5
+        confirmed and M-6 not resolved in one reply outside threads, each quoted, M-6 with the
+        location and text.
         """
         self.fake()
         with open(self.doc, "w", encoding="utf-8") as f:
-            f.write(prior_doc_text([("M-1", "💬 Feedback — the else branch is unchanged"),
+            f.write(prior_doc_text([("M-1", f"💬 Feedback — {note}"),
                                     ("M-5", "✅ Verified — [differs] the guard moved"),
                                     ("M-6", "💬 Feedback — the body is unchanged")]))
         self.save({"findings": [
             {"id": "M-1", "target": {"kind": "thread", "id": 1}},
             {"id": "M-5", "target": {"kind": "review", "id": 9}, "location": "src/a.py:10",
              "text": "The guard is missing."},
-            {"id": "M-6", "target": {"kind": "review", "id": 9}, "location": "src/b.py:3",
-             "text": "The body is wrong."}]}, "prior.jsonl")
+            {"id": "M-6", "target": {"kind": "review", "id": 9}, "location": location,
+             "text": text}]}, "prior.jsonl")
         return mod.cmd_replies(URL, self.dir, self.doc, "en")["path"]
 
     def test_replies_record_what_they_wrote_of_each_result(self):
@@ -4842,8 +4844,7 @@ class Wording(Base):
                 ({"index": 0, "body": thread.replace("💬", "✅")}, "shows the result headings"),
                 ({"index": 0, "body": "💬 **Major M-1**: The else branch still lacks the check."},
                  "drops its result sentence at the start of a line for M-1"),
-                ({"index": 0, "body": f"Note: {thread}"},
-                 "drops its result sentence at the start of a line for M-1"),
+                ({"index": 0, "body": f"Note: {thread}"}, "shows the result headings"),
                 ({"index": 1, "body": issue.replace("> `src/a.py:10` The guard is missing.", "")},
                  "drops its quote for M-5"),
                 ({"index": 0, "post_body": f"Not resolved at {short}. Still."},
@@ -4872,6 +4873,76 @@ class Wording(Base):
         merged = load(path)["replies"]
         self.assertEqual((merged[0]["body"], merged[0]["post_body"], merged[1]["body"]),
                          (body, post_body, issue_body))
+
+    def test_a_heading_shape_inside_a_line_or_a_quote_is_no_result_heading(self):
+        for location, text in (("src/b.py:3", "The body is wrong.\n- ✅ **C-1** · non-blocking"),
+                               ("PR", "✅ **C-1** · non-blocking was posted for the body.")):
+            with self.subTest(location=location):
+                path = self.verification_replies(note="see ✅ **C-1** and ✅ **Major M-2**",
+                                                 location=location, text=text)
+                written = load(path)["replies"]
+                if location == "PR":
+                    self.assertTrue(written[1]["results"][1]["quote"].startswith("> ✅ **C-1**"))
+                self.wording({"comment_lang": "en", "replies": [
+                    {"index": n, "body": reply["body"], "post_body": reply["body"]}
+                    for n, reply in enumerate(written)]})
+                mod.cmd_wording(URL, path)
+                self.assertEqual([(r["body"], r["post_body"]) for r in load(path)["replies"]],
+                                 [(r["body"], r["body"]) for r in written])
+
+    def test_a_rewrite_that_adds_a_heading_at_a_line_start_or_hides_one_in_code_is_refused(self):
+        path = self.verification_replies()
+        added = f"✅ **Major M-2**: Confirmed at {HEAD[:mod.SHORT_SHA]}."
+        thread = load(path)["replies"][0]["body"]
+        self.assert_refused(path, [
+            {"comment_lang": "en", "replies": [{"index": 0, "body": body}]}
+            for body in (f"{thread}\n\n   {added}", f"{thread}\n\n- {added}",
+                         f"{thread}\n\n* {added}", f"{thread}\n\n1. {added}",
+                         f"{thread}\n\n2) {added}", f"```\n{thread}\n```")],
+            r"the body of reply 0 shows the result headings")
+
+    def test_a_heading_shape_in_code_is_no_result_heading(self):
+        path = self.verification_replies()
+        thread = load(path)["replies"][0]["body"]
+        body = (f"{thread}\n\n```\n✅ **Major M-2**: Confirmed at {HEAD[:mod.SHORT_SHA]}.\n```"
+                "\n\nSee `the line\n✅ **C-1** here`.")
+        self.wording({"comment_lang": "en", "replies": [{"index": 0, "body": body}]})
+        mod.cmd_wording(URL, path)
+        self.assertEqual(load(path)["replies"][0]["body"], body)
+
+    def test_a_quote_with_a_comment_that_only_the_quote_line_forms_is_kept(self):
+        for text in ("The body is wrong. <!-- a\n\nb --> Still.", "a" * 188 + " `<!-- x -->`"):
+            with self.subTest(text=text):
+                path = self.verification_replies(text=text)
+                issue = load(path)["replies"][1]["body"]
+                self.wording({"comment_lang": "en", "replies": [{"index": 1, "body": issue}]})
+                mod.cmd_wording(URL, path)
+                self.assertEqual(load(path)["replies"][1]["body"], issue)
+
+    def test_the_results_of_findings_taken_out_of_a_reply_are_ignored(self):
+        path = self.verification_replies()
+        data = load(path)
+        issue = data["replies"][1]
+        issue.update(finding_ids=["M-5"], verified=["M-5"],
+                     body=issue["body"].split("\n\n💬 **Major M-6**")[0])
+        self.save(data, "replies.jsonl")
+        self.assertEqual(len(mod.validated_replies(load(path))), 2)
+        _, preview = self.preview(path)
+        self.assertNotIn("M-6", preview)
+        body = issue["body"].replace("the guard moved", "The guard now sits in the caller.")
+        self.wording({"comment_lang": "en", "replies": [{"index": 1, "body": body}]})
+        mod.cmd_wording(URL, path)
+        merged = load(path)["replies"][1]
+        self.assertEqual((merged["body"], [r["id"] for r in merged["results"]]),
+                         (body, ["M-5", "M-6"]))
+        data = load(path)
+        data["replies"][1]["results"] = data["replies"][1]["results"][1:]
+        self.save(data, "replies.jsonl")
+        with self.assertRaisesRegex(mod.Error, "malformed reply"):
+            mod.validated_replies(load(path))
+        self.wording({"comment_lang": "en", "replies": [{"index": 1, "body": body}]})
+        with self.assertRaisesRegex(mod.Error, "malformed reply"):
+            mod.cmd_wording(URL, path)
 
     def test_malformed_results_are_refused_as_a_malformed_reply(self):
         path = self.verification_replies()
