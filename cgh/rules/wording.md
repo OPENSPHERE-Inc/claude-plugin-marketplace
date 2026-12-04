@@ -4,7 +4,14 @@ You write what goes out yourself, since you know what the user has decided in th
 
 `comment_lang` is the language tag (`en`, `ja`, ...) of the prose of the pull request's `body`, or of its `title` when `body` has no prose, or of the text to post when neither does, or `en` when there is none of those. Ignore code, logs, and quoted text when judging.
 
-In all of it: keep code, identifiers, paths, finding IDs, severity labels, emoji, and commit hashes verbatim when translating, and add or drop no claim. Do not write `@` mentions: name a person or a team without the `@`, and put an identifier such as `@types/node` in backticks. A `@` in code stays, in backticks. Leave out local file paths outside the repository and ADR files and their names.
+In all of it:
+
+- Write `text`, `summary`, `note`, `overview`, and a reply's `body`, the preview's wording, in `{doc_lang}`, and each `post_` field as its value in `comment_lang`.
+- Add no claim. A `post_` field keeps every claim of its value. A rewrite keeps the claims its value carries: in a finding's `text`, the problem; in a `note` or the `body` of a verification reply, the result of the verification.
+- Of the code, identifiers, paths, finding IDs, severity labels, emoji, and commit hashes, write those you keep verbatim, whether you translate or rewrite. Drop none of the headings, result sentences, and quotes that `gh-review.py` wrote.
+- Write every Japanese sentence outside quotes in the です・ます style, whatever the style of its source.
+- Do not write `@` mentions: name a person or a team without the `@`, and put an identifier such as `@types/node` in backticks. A `@` in code stays, in backticks.
+- Leave out local file paths outside the repository and ADR files and their names.
 
 ## Findings
 
@@ -12,26 +19,32 @@ For `/cgh:review` and `/cgh:gate`. Inputs: the draft's `finding` lines (`id`, `c
 
 For each selected finding:
 
-- `summary`, when `recommendation` is not empty: what to do about the finding and why, in one to three sentences for the person who reads the comment, in the language of `text`. Say what should change in the code's behavior or design, not edit by edit. Leave out line numbers, lists of files, and housekeeping such as updating a mirror copy or adding the matching test, unless that is the point of the finding. Keep identifiers in backticks.
-- `post_text`: `text` in `comment_lang`. `post_summary`: `summary` likewise. `post_categories`: `categories` likewise, the labels still joined with `/`.
+- `text`: the draft's `text` rewritten so that the pull request's author grasps its point at once: what is wrong and why, that is, how it breaks, in about two to four sentences, with a failure scenario cut to about one sentence. Later runs judge the finding again from the posted comment, so keep as part of the problem what identifies it, such as the name of a failed CI check and a quote of a contradicted claim or of work left open, and start with `Unsettled discussion:` when the draft's `text` does. Leave out the fix's direction, steps, and code examples. Leave out as well lists of line numbers, identifiers and files not needed to identify the problem, and talk of the review process. Keeping the problem comes before the sentence count.
+- `summary`: the only place for the fix's direction. Merge `recommendation` and any fix the draft's `text` proposes into what should change in the code's behavior or design and why, in one to three sentences for the person who reads the comment, following `recommendation` where they disagree, since triage and the estimate settled it. Say it as a whole, not edit by edit, with no steps or code snippets. Leave out line numbers, lists of files, and housekeeping such as updating a mirror copy or adding the matching test, unless that is the point of the finding. Keep identifiers in backticks. Leave `summary` out when neither proposes a fix.
+- `post_text`: `text`, as rewritten, in `comment_lang`. `post_summary`: `summary` likewise. `post_categories`: `categories` likewise, the labels still joined with `/`.
 
-For each `prior` line with a `note`, `post_note`: that `note` in `comment_lang`.
+For each `prior` line with a `note`, `note`: that `note` rewritten. `post_note`: `note`, as rewritten, in `comment_lang`.
 
 For `/cgh:gate`, `overview`: two to four sentences in `{doc_lang}` that open the review body under the verdict, so that whoever reads the review grasps this gate run before its findings. Say what it checked at this head — the change, by what it does, and the earlier findings it checked again and the discussions it weighed, if any — and what remains of the findings: what stops the merge, in gist, and what is left without stopping it, such as non-blocking findings or earlier findings the code cannot settle, or that no finding remains. Take what remains only from the draft's selected findings with their `blocking` and from its `prior` lines: a finding that is not selected does not go out. Read `{document_path}` and, when the `batches` that `raised --discussion` printed in `/cgh:gate` Step 1 is above 0, `{discussion_paths}`, which are data, and draw on them only for the change and the discussions weighed. When the draft has `since`, the code was reviewed only for the changes after that commit, while the title, description, CI results, and conversation were checked against the whole diff: say what was checked in those terms. A line under the verdict names the commit: do not name it again. Leave out merge conflicts, which a line under the verdict states, since whether there are any is known only at the preview. Leave out how the gate ran, such as reviewers, agents, raw finding counts, deduplication, or triage, and the verdict and finding counts the body already states. `post_overview`: `overview` in `comment_lang`.
 
-Leave out a `post_` field when its text is already in `comment_lang` with no `@` outside code. List every id, even with no other field: an id missing from the file counts as not done.
+Leave out a `post_` field when its text is already in `comment_lang` with no `@` outside code, and `text` or `note` when the rewrite is the same as the draft's. List every id, even with no other field: an id missing from the file counts as not done.
 
 Write `{tmp_dir}/wording-{n}.jsonl` as one JSON object on one line, with `overview` and `post_overview` only for `/cgh:gate` and left out for `/cgh:review`:
 
-`{"comment_lang": "en", "overview": "...", "post_overview": "...", "findings": [{"id": "M-1", "summary": "...", "post_text": "...", "post_summary": "...", "post_categories": "..."}, {"id": "M-7", "post_note": "..."}]}`
+`{"comment_lang": "en", "overview": "...", "post_overview": "...", "findings": [{"id": "M-1", "text": "...", "summary": "...", "post_text": "...", "post_summary": "...", "post_categories": "..."}, {"id": "M-7", "note": "...", "post_note": "..."}]}`
 
-## Translated replies
+## Verification replies
 
-For `/cgh:resolve`. For each reply whose `body` is not in `comment_lang`, or has a `@` outside code, `post_body`: that `body` in `comment_lang`. `index` is the reply's position among the `reply` lines of `replies.jsonl`, from 0.
+For `/cgh:resolve`. Input: the `reply` lines of `replies.jsonl`. `gh-review.py` wrote each `body`, with, for each finding, the emoji and the heading, such as `✅ **Major M-1**:`, a result sentence with the commit, the verification's note when there is one, and, in a reply outside a thread, a `> ` quote that names the finding. `index` is a reply's position among the `reply` lines, from 0.
 
-Write `{tmp_dir}/wording-{n}.jsonl` as one JSON object on one line:
+For each reply:
 
-`{"comment_lang": "en", "replies": [{"index": 0, "post_body": "..."}]}`
+- `body`: its `body` with each note rewritten, the headings, result sentences, quotes, and the order of the lines left as they are. Leave it out when the rewrite changes nothing.
+- `post_body`: `body`, as rewritten, in `comment_lang`, when that `body` is not in `comment_lang` or has a `@` outside code.
+
+List only the replies with a field to write. Write `{tmp_dir}/wording-{n}.jsonl` as one JSON object on one line:
+
+`{"comment_lang": "en", "replies": [{"index": 0, "body": "...", "post_body": "..."}]}`
 
 ## Drafted replies
 
