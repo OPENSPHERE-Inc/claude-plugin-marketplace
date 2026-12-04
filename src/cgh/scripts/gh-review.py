@@ -144,14 +144,18 @@ names.
 
 wording: merges every wording-*.jsonl next to <json_path>, each a single object, into it:
 comment_lang, the language comments go out in, with, per finding, summary (the recommendation for
-people, in the preview's language) and post_text, post_summary, post_categories, post_note (the
-wording that goes out, when it differs from the preview's), for a gate draft only, overview,
-which the review body shows after the verdict, and post_overview, or, per reply by its index among
-the reply records, post_body. It changes nothing else in the file, removes the merged files, so
-that a later run cannot undo an edit to the file, and prints the selected findings and the earlier
-findings with a note that no wording has covered yet, and overview when a gate draft has none. A
-wording file it cannot merge is removed and named in the error, with nothing merged and the other
-files kept, so that a writer run again replaces it.
+people) and text (the finding rewritten for people), and, per earlier finding with a note, note
+(the note rewritten for people), all three in the preview's language, and post_text, post_summary,
+post_categories, post_note (the wording that goes out, when it differs from the preview's), for a
+gate draft only, overview, which the review body shows after the verdict, and post_overview, or,
+per reply by its index among the reply records, body (the reply rewritten for people, in the
+preview's language) and post_body, at least one of the two. A text, note, or body takes the place
+of the one the file holds and must hold more than white space; text is only for a finding, and
+note only for an earlier finding with a note. It changes nothing else in the file, removes the
+merged files, so that a later run cannot undo an edit to the file, and prints the selected findings
+and the earlier findings with a note that no wording has covered yet, and overview when a gate
+draft has none. A wording file it cannot merge is removed and named in the error, with nothing
+merged and the other files kept, so that a writer run again replaces it.
 
 comments: writes <tmp_dir>/comments.jsonl, a record file whose metadata line holds viewer, the
 authenticated user, with the pull request's comments, with their IDs and times, in review_comment,
@@ -287,8 +291,10 @@ PRIOR_VERIFIED = "✅ Verified — Verified at an earlier commit"
 POSTED_STATES = ("open", "declined", "verified", "withdrawn")
 SKIP_REASONS = ("other_kind", "no_problem")
 COMMENT_LANG_RE = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]+)*")
-FINDING_WORDING = ("summary", "post_text", "post_summary", "post_categories", "post_note")
+FINDING_WORDING = ("summary", "text", "note", "post_text", "post_summary", "post_categories",
+                   "post_note")
 OVERVIEW_WORDING = ("overview", "post_overview")
+REPLY_WORDING = ("body", "post_body")
 SEVERITIES = {"C": "Critical", "M": "Major", "mi": "Minor", "I": "Info"}
 SERIOUS = ("Critical", "Major")
 VERDICTS = ("PASS", "BLOCK")
@@ -1988,12 +1994,27 @@ def merge_wording(data, wording):
     for entry in wording.get("findings", []):
         if not isinstance(entry, dict):
             raise Error(f"malformed wording: {entry!r}")
-        known = [e for e in [*data["findings"], *data["prior"]] if e["id"] == entry.get("id")]
+        known = [(kind, e) for kind in ("findings", "prior") for e in data[kind]
+                 if e["id"] == entry.get("id")]
         values = {k: entry[k] for k in FINDING_WORDING if k in entry}
         if not known or not all(isinstance(v, str) for v in values.values()):
             raise Error(f"malformed wording: {entry!r}")
-        known[0].update(values, worded=True)
+        kind, record = known[0]
+        for field in ("text", "note"):
+            if field in values and field != replaceable(kind, record):
+                raise Error(f"malformed wording: {record['id']} has no {field} to replace: "
+                            f"{entry!r}")
+            if field in values and not values[field].strip():
+                raise Error(f"malformed wording: {field} is blank: {entry!r}")
+        record.update(values, worded=True)
     data.update(overview)
+
+
+def replaceable(kind, record):
+    """The field of a draft's findings or prior record that wording may replace, if any."""
+    if kind == "findings":
+        return "text"
+    return "note" if record["note"] else None
 
 
 def merge_reply_wording(data, wording):
@@ -2001,9 +2022,12 @@ def merge_reply_wording(data, wording):
     for entry in wording.get("replies", []):
         index = entry.get("index") if isinstance(entry, dict) else None
         valid = type(index) is int and 0 <= index < len(replies)
-        if not valid or not isinstance(entry.get("post_body"), str):
+        values = {k: entry[k] for k in REPLY_WORDING if k in entry} if valid else {}
+        if not values or not all(isinstance(v, str) for v in values.values()):
             raise Error(f"malformed wording: {entry!r}")
-        replies[index]["post_body"] = entry["post_body"]
+        if "body" in values and not values["body"].strip():
+            raise Error(f"malformed wording: body is blank: {entry!r}")
+        replies[index].update(values)
 
 
 def merge_wording_file(data, name):

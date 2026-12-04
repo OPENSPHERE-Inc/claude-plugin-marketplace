@@ -4197,7 +4197,7 @@ class Wording(Base):
         _, path = self.raw_draft()
         self.wording({"comment_lang": "en", "findings": [
             {"id": "C-1", "summary": "要約", "post_text": "Null deref", "post_summary": "Guard it",
-             "selected": False, "text": "changed"},
+             "selected": False},
         ]})
         result = mod.cmd_wording(URL, path)
         self.assertEqual((result["comment_lang"], result["missing"]), ("en", ["M-1", "mi-1"]))
@@ -4569,6 +4569,135 @@ class Wording(Base):
         self.wording({"comment_lang": "en", "replies": [{"index": 3, "post_body": "x"}]})
         with self.assertRaises(mod.Error):
             mod.cmd_wording(URL, path)
+
+    def prior_draft(self):
+        """A gate draft whose earlier findings are M-7, with a note, and M-8, with none."""
+        gh = self.fake()
+        prior = os.path.join(self.dir, "prior.md")
+        with open(prior, "w", encoding="utf-8") as f:
+            f.write(prior_doc_text([("M-7", "💬 Feedback — まだ壊れている"), ("M-8", None)]))
+        mod.cmd_draft(URL, self.dir, self.doc, "gate", "ja", prior)
+        return gh, os.path.join(self.dir, "draft.jsonl")
+
+    def thread_replies(self, *bodies):
+        """A replies file with a reply to thread n for finding M-n, for each body in turn."""
+        gh = self.fake()
+        gh.objects = {f"repos/acme/app/pulls/comments/{n}": {
+            "id": n, "in_reply_to_id": None,
+            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
+            "user": {"login": "rev"}} for n in range(1, len(bodies) + 1)}
+        path = self.save({"replies": [
+            {"kind": "thread", "target_id": n, "finding_ids": [f"M-{n}"], "body": body}
+            for n, body in enumerate(bodies, 1)]}, "replies.jsonl")
+        return gh, path
+
+    def test_a_rewritten_finding_replaces_its_text_in_the_preview_and_the_post(self):
+        _, path = self.raw_draft()
+        draft = load(path)
+        self.wording({"comment_lang": "ja", "findings": [
+            {"id": f["id"], "summary": f"要約 {f['id']}", "text": f"書き直し {f['id']}"}
+            for f in draft["findings"] if f["selected"]]})
+        mod.cmd_wording(URL, path)
+        self.assertEqual(load(path)["findings"][0]["text"], "書き直し C-1")
+        result, preview = self.preview(path)
+        self.assertIn("書き直し C-1", preview)
+        self.assertNotIn("null を参照", preview)
+        self.assertEqual(result["post_differs"], [])
+        gh = mod.run
+        mod.cmd_post(URL, path, None)
+        line = next(t for t in gh.named("addPullRequestReviewThread") if t["subjectType"] == "LINE")
+        self.assertIn("書き直し C-1", line["body"])
+        self.assertNotIn("null を参照", line["body"])
+
+    def test_a_rewritten_finding_goes_out_as_its_translation(self):
+        _, path = self.raw_draft()
+        draft = load(path)
+        self.wording({"comment_lang": "en", "findings": [
+            {"id": f["id"], "summary": f"要約 {f['id']}", "text": f"書き直し {f['id']}",
+             "post_text": f"Rewritten {f['id']}", "post_summary": f"Summary {f['id']}"}
+            for f in draft["findings"] if f["selected"]]})
+        mod.cmd_wording(URL, path)
+        result, preview = self.preview(path)
+        self.assertIn("書き直し C-1", preview)
+        self.assertNotIn("Rewritten C-1", preview)
+        posted = read_text(result["post_preview_path"])
+        self.assertIn("Rewritten C-1", posted)
+        self.assertNotIn("書き直し C-1", posted)
+        self.assertEqual(result["post_differs"], ["C-1", "M-1", "mi-1"])
+        gh = mod.run
+        mod.cmd_post(URL, path, None)
+        line = next(t for t in gh.named("addPullRequestReviewThread") if t["subjectType"] == "LINE")
+        self.assertIn("Rewritten C-1", line["body"])
+        self.assertNotIn("書き直し C-1", line["body"])
+
+    def test_a_rewritten_note_replaces_the_note_in_the_preview_and_the_post(self):
+        gh, path = self.prior_draft()
+        draft = load(path)
+        self.wording({"comment_lang": "ja", "overview": "o", "findings": [
+            {"id": "M-7", "note": "修正がまだ届いていません。"},
+            *({"id": f["id"], "summary": "s"} for f in draft["findings"] if f["selected"])]})
+        self.assertEqual(mod.cmd_wording(URL, path)["missing"], [])
+        self.assertEqual(load(path)["prior"][0]["note"], "修正がまだ届いていません。")
+        result, preview = self.preview(path)
+        self.assertIn("**M-7**", preview)
+        self.assertIn("修正がまだ届いていません。", preview)
+        self.assertNotIn("まだ壊れている", preview)
+        self.assertEqual(result["post_differs"], [])
+        mod.cmd_post(URL, path, None)
+        body = gh.named("submitPullRequestReview")[0]["body"]
+        self.assertIn("修正がまだ届いていません。", body)
+        self.assertNotIn("まだ壊れている", body)
+
+    def test_a_rewrite_that_would_change_what_the_preview_means_is_refused(self):
+        _, path = self.prior_draft()
+        before = load(path)
+        fid = before["findings"][0]["id"]
+        for entry in ({"id": fid, "text": " \n"}, {"id": fid, "text": 1},
+                      {"id": fid, "note": "n"}, {"id": "M-7", "text": "t"},
+                      {"id": "M-7", "note": "  "}, {"id": "M-8", "note": "n"}):
+            bad = self.wording({"comment_lang": "en", "findings": [entry]})
+            with self.assertRaisesRegex(mod.Error, r"^wording-1\.jsonl: "):
+                mod.cmd_wording(URL, path)
+            self.assertFalse(os.path.exists(bad))
+            self.assertEqual(load(path), before)
+
+    def test_a_rewritten_reply_replaces_its_body_in_the_preview_and_the_post(self):
+        gh, path = self.thread_replies("**Major M-1**: 検証した。長い説明")
+        self.wording({"comment_lang": "ja", "replies": [
+            {"index": 0, "body": "**Major M-1**: 検証しました。"}]})
+        mod.cmd_wording(URL, path)
+        self.assertEqual(load(path)["replies"][0]["body"], "**Major M-1**: 検証しました。")
+        result, preview = self.preview(path)
+        self.assertIn("検証しました。", preview)
+        self.assertNotIn("長い説明", preview)
+        self.assertEqual(result["post_differs"], [])
+        mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.posts[0][1]["body"], "**Major M-1**: 検証しました。")
+
+    def test_a_rewritten_reply_goes_out_as_its_translation(self):
+        gh, path = self.thread_replies("**Major M-1**: 検証した。長い説明")
+        self.wording({"comment_lang": "en", "replies": [
+            {"index": 0, "body": "**Major M-1**: 検証しました。",
+             "post_body": "**Major M-1**: Verified."}]})
+        mod.cmd_wording(URL, path)
+        result, preview = self.preview(path)
+        self.assertIn("検証しました。", preview)
+        self.assertNotIn("長い説明", preview)
+        self.assertIn("Verified.", read_text(result["post_preview_path"]))
+        self.assertEqual(result["post_differs"], ["M-1"])
+        mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.posts[0][1]["body"], "**Major M-1**: Verified.")
+
+    def test_a_malformed_reply_rewrite_is_refused(self):
+        _, path = self.thread_replies("**Major M-1**: 検証した。")
+        before = load(path)
+        for entry in ({"index": 0, "body": " "}, {"index": 0, "body": 1},
+                      {"index": 0, "body": "b", "post_body": 1}, {"index": 0}):
+            bad = self.wording({"comment_lang": "en", "replies": [entry]})
+            with self.assertRaisesRegex(mod.Error, r"^wording-1\.jsonl: "):
+                mod.cmd_wording(URL, path)
+            self.assertFalse(os.path.exists(bad))
+            self.assertEqual(load(path), before)
 
     def test_comments_and_replies_write_the_description(self):
         self.fake()
