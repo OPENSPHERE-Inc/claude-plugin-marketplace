@@ -459,7 +459,8 @@ pull request of a repository that is not a remote of the clone and also computes
 the verdict, and where each finding goes; the creview skills it runs read through `gh-pr.py`.
 The leader itself writes what goes out, following `rules/wording.md`, since it knows what the user
 decided in the conversation. It rewrites each posted finding from the review document's text into
-what is wrong and why, and puts the fix's direction only in the finding's recommendation. It also
+what is wrong and why, and states the fix concisely, as what is done, only in the finding's
+recommendation. It also
 writes the overview of a `/cgh:gate` run, rewrites the notes on verification results in a
 `/cgh:gate` review body and in `/cgh:resolve` replies, drafts the replies of `/cgh:respond`, and
 translates what it writes into the language of the pull request's description when that differs.
