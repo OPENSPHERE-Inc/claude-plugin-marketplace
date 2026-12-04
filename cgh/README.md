@@ -44,12 +44,15 @@ wrong about the problem's cause, location, or effect.
   With `--force-comment`, always Comment. It makes no LGTM judgment.
 - **Content**: each comment holds the severity and finding ID (`Critical C-1`, `Major M-1`,
   `Minor mi-1`), the finding's category tags from the review document (`[Bug/Security]`), the
-  finding, and a recommendation when a fix is proposed. Cost, signals, and reviewer agents are
-  left out.
+  finding, and a recommendation when the estimate gives one or the finding proposes a fix. Cost,
+  signals, and reviewer agents are left out.
   - The finding is rewritten for the pull request's author into what is wrong and why, in a few
     sentences, with no fix in it. The review document keeps the details.
   - The recommendation is the only place for the fix: its direction and why, drawn from the
-    estimate's plan and any fix the finding proposed, with no steps or code.
+    estimate's plan and any fix the finding proposed, with no steps or code. For a `FIXME` the
+    estimate leaves in place of the fix, it says what the `FIXME` records and why the fix waits;
+    for a finding the estimate downgraded, it recommends leaving the code as it is in the pull
+    request and says why.
 - **Posted by default**: findings triaged Will Fix, including a Critical or Major finding the
   estimate downgraded, since the problem stays in the code.
   - Info, Won't Fix, and a downgraded Minor finding stay out unless you ask for them. The
@@ -458,7 +461,7 @@ The state lives on the pull request, so a later run needs nothing from an earlie
 - Reading finding IDs and judging where findings stand take sub-agents on every run, cost tokens,
   and can vary between runs. An ID removed from a comment's text, or misread, can make a finding
   take a new ID.
-- Text in the comments comes from reviewers that read the pull request. The skill removes `@`
-  mentions outside code before posting, which is not certain to catch every one, and the rest goes
-  out as written: a `@` mention left in it notifies that person, and an HTML comment in it is
-  hidden on GitHub. Read the preview before you post it.
+- The skill writes comments and replies from the review documents, whose text comes from
+  reviewers that read the pull request. It leaves out `@` mentions outside code from that text,
+  but may miss one: a `@` mention left in what goes out notifies that person, and an HTML comment
+  in it is hidden on GitHub. Read the preview before you post it.
