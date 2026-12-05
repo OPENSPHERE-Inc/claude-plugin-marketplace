@@ -458,9 +458,17 @@ itself stays unaware of cgh. A cgh leader's own reads and writes on GitHub all g
 pull request of a repository that is not a remote of the clone and also computes the event,
 the verdict, and where each finding goes; the creview skills it runs read through `gh-pr.py`.
 The leader itself writes what goes out, following `rules/wording.md`, since it knows what the user
-decided in the conversation: summaries, the overview of a `/cgh:gate` run, replies, and their
-translation into the language of the pull request's description. `gh-review.py` adds each finding's
-category tags from the review document's heading to its comment. A bundled `comment-writer`,
+decided in the conversation. It rewrites each posted finding from the review document's text into
+what is wrong and why, and states the fix concisely, as what is done, only in the finding's
+recommendation. It also
+writes the overview of a `/cgh:gate` run, rewrites the notes on verification results in a
+`/cgh:gate` review body and in `/cgh:resolve` replies, drafts the replies of `/cgh:respond`, and
+translates what it writes into the language of the pull request's description when that differs.
+Japanese sentences outside quotes are in the です・ます style. `gh-review.py wording` puts the
+rewritten finding texts, notes, and reply bodies in place of those in the draft or replies file,
+so the preview shows the rewritten wording, while the review documents keep the details.
+`gh-review.py` adds each finding's category tags from the review document's heading to its comment.
+A bundled `comment-writer`,
 which has Read and Write only, makes the judgments that are not posted. The preview stays in the
 user's language, and when what goes out differs, the user is shown that
 as well. Nothing cgh posts carries a hidden marker, and nothing reads one: a pull request is worked

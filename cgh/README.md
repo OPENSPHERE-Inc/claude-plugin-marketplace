@@ -44,8 +44,16 @@ wrong about the problem's cause, location, or effect.
   With `--force-comment`, always Comment. It makes no LGTM judgment.
 - **Content**: each comment holds the severity and finding ID (`Critical C-1`, `Major M-1`,
   `Minor mi-1`), the finding's category tags from the review document (`[Bug/Security]`), the
-  finding, and the estimate's recommendation, summarized for people. Cost, signals, and reviewer
-  agents are left out.
+  finding, and a recommendation when the estimate gives one or the finding proposes a fix. Cost,
+  signals, and reviewer agents are left out.
+  - The finding is rewritten for the pull request's author into what is wrong and why, with what
+    the author needs to follow it and no fix in it. The review document keeps the details.
+  - The recommendation is the only place for the fix. Drawn from the estimate's plan and any fix
+    the finding proposed, it states the fix itself concisely, as what is done, with no reason,
+    steps, or code, and may add what the spot of the problem becomes or how it behaves after the
+    fix. For a `FIXME` the estimate leaves in place of the fix, it states the `FIXME` and what it
+    records; for a finding the estimate downgraded, it states that the code stays as it is in the
+    pull request.
 - **Posted by default**: findings triaged Will Fix, including a Critical or Major finding the
   estimate downgraded, since the problem stays in the code.
   - Info, Won't Fix, and a downgraded Minor finding stay out unless you ask for them. The
@@ -335,7 +343,20 @@ reason flawed, `/cgh:respond` can answer again, with a fix or with a new reason.
 
 Comments and replies go out in the language of the pull request's description. The preview
 stays in the language you write in, and when the wording that goes out differs, the skill shows
-that as well. Findings already in the description's language go out untranslated.
+that as well.
+
+For posting, the skill rewrites the following text from the review documents, even when it is
+already in the description's language:
+
+- Each finding `/cgh:review` or `/cgh:gate` posts, as described under [`/cgh:review`](#cghreview).
+- The note on each earlier finding's result in a `/cgh:gate` review body.
+- The note on each verification result in a `/cgh:resolve` reply. The heading, the result with
+  its commit, and any quote stay as written.
+
+The preview shows the rewritten wording. The local review documents keep the details.
+
+Japanese sentences in comments and replies are written in the です・ます style, apart from quotes
+and code.
 
 ## `--adversarial`
 
@@ -441,7 +462,7 @@ The state lives on the pull request, so a later run needs nothing from an earlie
 - Reading finding IDs and judging where findings stand take sub-agents on every run, cost tokens,
   and can vary between runs. An ID removed from a comment's text, or misread, can make a finding
   take a new ID.
-- Text in the comments comes from reviewers that read the pull request. The skill removes `@`
-  mentions outside code before posting, which is not certain to catch every one, and the rest goes
-  out as written: a `@` mention left in it notifies that person, and an HTML comment in it is
-  hidden on GitHub. Read the preview before you post it.
+- The skill writes comments and replies from the review documents, whose text comes from
+  reviewers that read the pull request. It leaves out `@` mentions outside code from that text,
+  but may miss one: a `@` mention left in what goes out notifies that person, and an HTML comment
+  in it is hidden on GitHub. Read the preview before you post it.

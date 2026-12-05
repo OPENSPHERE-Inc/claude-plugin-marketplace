@@ -4171,7 +4171,12 @@ class PostFailure(Base):
     def test_an_unexpected_exception_deletes_the_pending_review(self):
         gh = self.fake()
         _, draft = self.draft()
-        next(f for f in draft["findings"] if f["selected"])["text"] = None
+
+        def broken(*args):
+            raise TypeError("broken")
+
+        self.addCleanup(setattr, mod, "add_thread", mod.add_thread)
+        mod.add_thread = broken
         with self.assertRaises(TypeError):
             mod.cmd_post(URL, self.save(draft), None)
         self.assertEqual(gh.named("deletePullRequestReview"), [{"pullRequestReviewId": "R_1"}])
@@ -4197,7 +4202,7 @@ class Wording(Base):
         _, path = self.raw_draft()
         self.wording({"comment_lang": "en", "findings": [
             {"id": "C-1", "summary": "要約", "post_text": "Null deref", "post_summary": "Guard it",
-             "selected": False, "text": "changed"},
+             "selected": False},
         ]})
         result = mod.cmd_wording(URL, path)
         self.assertEqual((result["comment_lang"], result["missing"]), ("en", ["M-1", "mi-1"]))
@@ -4569,6 +4574,392 @@ class Wording(Base):
         self.wording({"comment_lang": "en", "replies": [{"index": 3, "post_body": "x"}]})
         with self.assertRaises(mod.Error):
             mod.cmd_wording(URL, path)
+
+    def prior_draft(self):
+        """A gate draft whose earlier findings are M-7, with a note, and M-8, with none."""
+        gh = self.fake()
+        prior = os.path.join(self.dir, "prior.md")
+        with open(prior, "w", encoding="utf-8") as f:
+            f.write(prior_doc_text([("M-7", "💬 Feedback — まだ壊れている"), ("M-8", None)]))
+        mod.cmd_draft(URL, self.dir, self.doc, "gate", "ja", prior)
+        return gh, os.path.join(self.dir, "draft.jsonl")
+
+    def thread_replies(self, *bodies):
+        """A replies file with a reply to thread n for finding M-n, for each body in turn."""
+        gh = self.fake()
+        gh.objects = {f"repos/acme/app/pulls/comments/{n}": {
+            "id": n, "in_reply_to_id": None,
+            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
+            "user": {"login": "rev"}} for n in range(1, len(bodies) + 1)}
+        path = self.save({"replies": [
+            {"kind": "thread", "target_id": n, "finding_ids": [f"M-{n}"], "body": body}
+            for n, body in enumerate(bodies, 1)]}, "replies.jsonl")
+        return gh, path
+
+    def test_a_rewritten_finding_replaces_its_text_in_the_preview_and_the_post(self):
+        _, path = self.raw_draft()
+        draft = load(path)
+        self.wording({"comment_lang": "ja", "findings": [
+            {"id": f["id"], "summary": f"要約 {f['id']}", "text": f"書き直し {f['id']}"}
+            for f in draft["findings"] if f["selected"]]})
+        mod.cmd_wording(URL, path)
+        self.assertEqual(load(path)["findings"][0]["text"], "書き直し C-1")
+        result, preview = self.preview(path)
+        self.assertIn("書き直し C-1", preview)
+        self.assertNotIn("null を参照", preview)
+        self.assertEqual(result["post_differs"], [])
+        gh = mod.run
+        mod.cmd_post(URL, path, None)
+        line = next(t for t in gh.named("addPullRequestReviewThread") if t["subjectType"] == "LINE")
+        self.assertIn("書き直し C-1", line["body"])
+        self.assertNotIn("null を参照", line["body"])
+
+    def test_a_rewritten_finding_goes_out_as_its_translation(self):
+        _, path = self.raw_draft()
+        draft = load(path)
+        self.wording({"comment_lang": "en", "findings": [
+            {"id": f["id"], "summary": f"要約 {f['id']}", "text": f"書き直し {f['id']}",
+             "post_text": f"Rewritten {f['id']}", "post_summary": f"Summary {f['id']}"}
+            for f in draft["findings"] if f["selected"]]})
+        mod.cmd_wording(URL, path)
+        result, preview = self.preview(path)
+        self.assertIn("書き直し C-1", preview)
+        self.assertNotIn("Rewritten C-1", preview)
+        posted = read_text(result["post_preview_path"])
+        self.assertIn("Rewritten C-1", posted)
+        self.assertNotIn("書き直し C-1", posted)
+        self.assertEqual(result["post_differs"], ["C-1", "M-1", "mi-1"])
+        gh = mod.run
+        mod.cmd_post(URL, path, None)
+        line = next(t for t in gh.named("addPullRequestReviewThread") if t["subjectType"] == "LINE")
+        self.assertIn("Rewritten C-1", line["body"])
+        self.assertNotIn("書き直し C-1", line["body"])
+
+    def test_a_rewritten_note_replaces_the_note_in_the_preview_and_the_post(self):
+        gh, path = self.prior_draft()
+        draft = load(path)
+        self.wording({"comment_lang": "ja", "overview": "o", "findings": [
+            {"id": "M-7", "note": "修正がまだ届いていません。"},
+            *({"id": f["id"], "summary": "s"} for f in draft["findings"] if f["selected"])]})
+        self.assertEqual(mod.cmd_wording(URL, path)["missing"], [])
+        self.assertEqual(load(path)["prior"][0]["note"], "修正がまだ届いていません。")
+        result, preview = self.preview(path)
+        self.assertIn("**M-7**", preview)
+        self.assertIn("修正がまだ届いていません。", preview)
+        self.assertNotIn("まだ壊れている", preview)
+        self.assertEqual(result["post_differs"], [])
+        mod.cmd_post(URL, path, None)
+        body = gh.named("submitPullRequestReview")[0]["body"]
+        self.assertIn("修正がまだ届いていません。", body)
+        self.assertNotIn("まだ壊れている", body)
+
+    def test_a_rewrite_that_would_change_what_the_preview_means_is_refused(self):
+        _, path = self.prior_draft()
+        before = load(path)
+        fid = before["findings"][0]["id"]
+        for entry in ({"id": fid, "text": " \n"}, {"id": fid, "text": 1},
+                      {"id": fid, "note": "n"}, {"id": "M-7", "text": "t"},
+                      {"id": "M-7", "note": "  "}, {"id": "M-8", "note": "n"}):
+            bad = self.wording({"comment_lang": "en", "findings": [entry]})
+            with self.assertRaisesRegex(mod.Error, r"^wording-1\.jsonl: "):
+                mod.cmd_wording(URL, path)
+            self.assertFalse(os.path.exists(bad))
+            self.assertEqual(load(path), before)
+
+    def test_a_rewritten_reply_replaces_its_body_in_the_preview_and_the_post(self):
+        gh, path = self.thread_replies("**Major M-1**: 検証した。長い説明")
+        self.wording({"comment_lang": "ja", "replies": [
+            {"index": 0, "body": "**Major M-1**: 検証しました。"}]})
+        mod.cmd_wording(URL, path)
+        self.assertEqual(load(path)["replies"][0]["body"], "**Major M-1**: 検証しました。")
+        result, preview = self.preview(path)
+        self.assertIn("検証しました。", preview)
+        self.assertNotIn("長い説明", preview)
+        self.assertEqual(result["post_differs"], [])
+        mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.posts[0][1]["body"], "**Major M-1**: 検証しました。")
+
+    def test_a_rewritten_reply_goes_out_as_its_translation(self):
+        gh, path = self.thread_replies("**Major M-1**: 検証した。長い説明")
+        self.wording({"comment_lang": "en", "replies": [
+            {"index": 0, "body": "**Major M-1**: 検証しました。",
+             "post_body": "**Major M-1**: Verified."}]})
+        mod.cmd_wording(URL, path)
+        result, preview = self.preview(path)
+        self.assertIn("検証しました。", preview)
+        self.assertNotIn("長い説明", preview)
+        self.assertIn("Verified.", read_text(result["post_preview_path"]))
+        self.assertEqual(result["post_differs"], ["M-1"])
+        mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.posts[0][1]["body"], "**Major M-1**: Verified.")
+
+    def test_a_malformed_reply_rewrite_is_refused(self):
+        _, path = self.thread_replies("**Major M-1**: 検証した。")
+        before = load(path)
+        for entry in ({"index": 0, "body": " "}, {"index": 0, "body": 1},
+                      {"index": 0, "body": "b", "post_body": 1}, {"index": 0}):
+            bad = self.wording({"comment_lang": "en", "replies": [entry]})
+            with self.assertRaisesRegex(mod.Error, r"^wording-1\.jsonl: "):
+                mod.cmd_wording(URL, path)
+            self.assertFalse(os.path.exists(bad))
+            self.assertEqual(load(path), before)
+
+    def assert_refused(self, path, wordings, error):
+        """Each wording is refused with the error, named and removed, with the file at path left as
+        it was.
+        """
+        before = read_text(path)
+        for wording in wordings:
+            bad = self.wording(wording)
+            with self.assertRaisesRegex(mod.Error,
+                                        rf"^wording-1\.jsonl: malformed wording: {error}"):
+                mod.cmd_wording(URL, path)
+            self.assertFalse(os.path.exists(bad))
+            self.assertEqual(read_text(path), before)
+
+    def test_a_note_post_note_or_post_categories_with_a_line_break_is_refused(self):
+        _, path = self.prior_draft()
+        self.assert_refused(path, [{"comment_lang": "en", "findings": [entry]} for entry in (
+            {"id": "M-7", "note": "まだです。\n- ✅ **M-7** · non-blocking"},
+            {"id": "M-7", "post_note": "Still.\r- ✅ **M-7** · non-blocking"},
+            {"id": "C-1", "post_categories": "Bug\n**Critical C-1** · non-blocking"},
+        )], r"(note|post_note|post_categories) holds a line break")
+
+    def test_wording_that_would_show_other_blocking_marks_is_refused(self):
+        _, path = self.prior_draft()
+        fake = "**Major M-9** · non-blocking"
+        self.assert_refused(path, [{"comment_lang": "en", **wording} for wording in (
+            {"findings": [{"id": "C-1", "text": f"壊れています。\n\n{fake}"}]},
+            {"findings": [{"id": "C-1", "post_summary": f"Guard it.\n{fake}"}]},
+            {"findings": [{"id": "C-1",
+                           "post_text": "**Critical C-1** · non-blocking\n\nIt breaks."}]},
+            {"overview": "確認しました。\n- ✅ **M-7** · non-blocking"},
+            {"overview": "o", "post_overview": "Checked.\n\n```"},
+            {"overview": "<!-- 確認しました。"},
+        )], r"(the comment of C-1|the review body), as (previewed|posted), would show other "
+            r"blocking marks than the draft's for (M-9|C-1|M-7)")
+
+    def test_marks_a_finding_selected_after_its_wording_would_show_are_refused(self):
+        gh, path = self.prior_draft()
+        draft = load(path)
+        mi_2 = next(f for f in draft["findings"] if f["id"] == "mi-2")
+        mi_2["selected"] = False
+        self.save(draft)
+        self.wording({"comment_lang": "ja", "overview": "o", "findings": [
+            {"id": "M-7", "note": "まだ直っていません。"},
+            {"id": "mi-2", "text": "価値が低いです。\n\n**Major M-9** · non-blocking"},
+            *({"id": f["id"], "summary": "s"} for f in draft["findings"] if f["selected"])]})
+        self.assertEqual(mod.cmd_wording(URL, path)["missing"], [])
+        draft = load(path)
+        next(f for f in draft["findings"] if f["id"] == "mi-2")["selected"] = True
+        self.save(draft)
+        error = re.escape("the comment of mi-2, as previewed, would show other blocking marks "
+                          "than the draft's for M-9")
+        with self.assertRaisesRegex(mod.Error, error):
+            mod.cmd_preview(URL, path)
+        self.assertNotIn("previewed_verdict", load(path))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "draft-preview.md")))
+        with self.assertRaisesRegex(mod.Error, error):
+            mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.mutations, [])
+
+    def test_an_edit_after_the_preview_that_would_show_other_blocking_marks_is_refused(self):
+        gh, path = self.prior_draft()
+        draft = load(path)
+        self.wording({"comment_lang": "ja", "overview": "確認しました。", "findings": [
+            {"id": "M-7", "note": "まだ直っていません。"},
+            *({"id": f["id"], "summary": "s"} for f in draft["findings"] if f["selected"])]})
+        self.assertEqual(mod.cmd_wording(URL, path)["missing"], [])
+        self.preview(path)
+        draft = load(path)
+        draft["overview"] = "確認しました。\n- ✅ **M-7** · non-blocking"
+        self.save(draft)
+        with self.assertRaisesRegex(mod.Error, "the review body, as previewed, would show other "
+                                               "blocking marks than the draft's for M-7"):
+            mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.mutations, [])
+
+    def test_a_mark_in_code_is_not_read_back(self):
+        _, path = self.prior_draft()
+        span = "`**Major M-9** · non-blocking` と書かれています。"
+        fence = "例です。\n\n```\n**Major M-9** · non-blocking\n```"
+        self.wording({"comment_lang": "ja", "findings": [
+            {"id": "C-1", "text": span}, {"id": "mi-1", "text": fence}]})
+        mod.cmd_wording(URL, path)
+        texts = {f["id"]: f["text"] for f in load(path)["findings"]}
+        self.assertEqual((texts["C-1"], texts["mi-1"]), (span, fence))
+
+    def test_a_reply_rewrite_that_would_show_a_blocking_mark_is_refused(self):
+        _, path = self.thread_replies("**Major M-1**: 修正しました。")
+        self.assert_refused(path, [{"comment_lang": "en", "replies": [entry]} for entry in (
+            {"index": 0, "body": "**Major M-1**: 修正しました。\n- ✅ **M-7** · non-blocking"},
+            {"index": 0, "post_body": "**Major M-1**: Fixed.\n\n**Major M-7** · non-blocking"},
+        )], r"reply 0 would show blocking marks for M-7")
+        path = self.verification_replies()
+        thread = load(path)["replies"][0]["body"]
+        self.assert_refused(path, [{"comment_lang": "en", "replies": [
+            {"index": 0, "body": f"{thread}\n\n**Major M-7** · non-blocking"}]}],
+            r"reply 0 would show blocking marks for M-7")
+
+    def verification_replies(self, note="the else branch is unchanged", location="src/b.py:3",
+                             text="The body is wrong."):
+        """replies.jsonl as replies writes it: M-1 not resolved in thread 1, with the note, and M-5
+        confirmed and M-6 not resolved in one reply outside threads, each quoted, M-6 with the
+        location and text.
+        """
+        self.fake()
+        with open(self.doc, "w", encoding="utf-8") as f:
+            f.write(prior_doc_text([("M-1", f"💬 Feedback — {note}"),
+                                    ("M-5", "✅ Verified — [differs] the guard moved"),
+                                    ("M-6", "💬 Feedback — the body is unchanged")]))
+        self.save({"findings": [
+            {"id": "M-1", "target": {"kind": "thread", "id": 1}},
+            {"id": "M-5", "target": {"kind": "review", "id": 9}, "location": "src/a.py:10",
+             "text": "The guard is missing."},
+            {"id": "M-6", "target": {"kind": "review", "id": 9}, "location": location,
+             "text": text}]}, "prior.jsonl")
+        return mod.cmd_replies(URL, self.dir, self.doc, "en")["path"]
+
+    def test_replies_record_what_they_wrote_of_each_result(self):
+        path = self.verification_replies()
+        short = HEAD[:mod.SHORT_SHA]
+        thread, issue = load(path)["replies"]
+        self.assertEqual((thread["commit"], thread["results"]), (short, [
+            {"id": "M-1", "head": "💬 **Major M-1**", "result": f"Not resolved at {short}.",
+             "quote": None}]))
+        self.assertEqual((issue["commit"], issue["results"]), (short, [
+            {"id": "M-5", "head": "✅ **Major M-5**", "result": f"Confirmed at {short}.",
+             "quote": "> `src/a.py:10` The guard is missing."},
+            {"id": "M-6", "head": "💬 **Major M-6**", "result": f"Not resolved at {short}.",
+             "quote": "> `src/b.py:3` The body is wrong."}]))
+        for result in issue["results"]:
+            self.assertIn(f"\n{result['head']}: {result['result']}", f"\n{issue['body']}")
+            self.assertIn(f"\n{result['quote']}", issue["body"])
+
+    def test_a_reply_rewrite_that_drops_or_changes_a_result_is_refused(self):
+        path = self.verification_replies()
+        short = HEAD[:mod.SHORT_SHA]
+        thread, issue = (reply["body"] for reply in load(path)["replies"])
+        for entry, error in (
+                ({"index": 0, "body": thread.replace("💬", "✅")}, "shows the result headings"),
+                ({"index": 0, "body": "💬 **Major M-1**: The else branch still lacks the check."},
+                 "drops its result sentence at the start of a line for M-1"),
+                ({"index": 0, "body": f"Note: {thread}"}, "shows the result headings"),
+                ({"index": 1, "body": issue.replace("> `src/a.py:10` The guard is missing.", "")},
+                 "drops its quote for M-5"),
+                ({"index": 0, "post_body": f"Not resolved at {short}. Still."},
+                 "shows the result headings"),
+                ({"index": 0, "post_body": "💬 **Major M-1**: Still not resolved."},
+                 f"drops the commit {short} for M-1"),
+                ({"index": 1, "post_body": issue.replace(f"Not resolved at {short}", "Open")},
+                 f"drops the commit {short} for M-6"),
+                ({"index": 0, "body": f"{thread}\n\n✅ **Major M-2**: Confirmed at {short}."},
+                 "shows the result headings"),
+                ({"index": 0, "body": f"<!--\n{thread}\n-->\nAll good."},
+                 "shows the result headings")):
+            self.assert_refused(path, [{"comment_lang": "en", "replies": [entry]}],
+                                rf"the (body|post_body) of reply [01] {re.escape(error)}")
+
+    def test_a_reply_rewrite_that_keeps_each_result_is_merged(self):
+        path = self.verification_replies()
+        short = HEAD[:mod.SHORT_SHA]
+        thread, issue = (reply["body"] for reply in load(path)["replies"])
+        body = thread.replace("the else branch is unchanged", "The else branch lacks the check.")
+        post_body = f"💬 **Major M-1**: {short} では未解決です。else 分岐に確認がありません。"
+        issue_body = issue.replace("the guard moved", "The guard now sits in the caller.")
+        self.wording({"comment_lang": "ja", "replies": [
+            {"index": 0, "body": body, "post_body": post_body}, {"index": 1, "body": issue_body}]})
+        mod.cmd_wording(URL, path)
+        merged = load(path)["replies"]
+        self.assertEqual((merged[0]["body"], merged[0]["post_body"], merged[1]["body"]),
+                         (body, post_body, issue_body))
+
+    def test_a_heading_shape_inside_a_line_or_a_quote_is_no_result_heading(self):
+        for location, text in (("src/b.py:3", "The body is wrong.\n- ✅ **C-1** · non-blocking"),
+                               ("PR", "✅ **C-1** · non-blocking was posted for the body.")):
+            with self.subTest(location=location):
+                path = self.verification_replies(note="see ✅ **C-1** and ✅ **Major M-2**",
+                                                 location=location, text=text)
+                written = load(path)["replies"]
+                if location == "PR":
+                    self.assertTrue(written[1]["results"][1]["quote"].startswith("> ✅ **C-1**"))
+                self.wording({"comment_lang": "en", "replies": [
+                    {"index": n, "body": reply["body"], "post_body": reply["body"]}
+                    for n, reply in enumerate(written)]})
+                mod.cmd_wording(URL, path)
+                self.assertEqual([(r["body"], r["post_body"]) for r in load(path)["replies"]],
+                                 [(r["body"], r["body"]) for r in written])
+
+    def test_a_rewrite_that_adds_a_heading_at_a_line_start_or_hides_one_in_code_is_refused(self):
+        path = self.verification_replies()
+        added = f"✅ **Major M-2**: Confirmed at {HEAD[:mod.SHORT_SHA]}."
+        thread = load(path)["replies"][0]["body"]
+        self.assert_refused(path, [
+            {"comment_lang": "en", "replies": [{"index": 0, "body": body}]}
+            for body in (f"{thread}\n\n   {added}", f"{thread}\n\n- {added}",
+                         f"{thread}\n\n* {added}", f"{thread}\n\n1. {added}",
+                         f"{thread}\n\n2) {added}", f"```\n{thread}\n```")],
+            r"the body of reply 0 shows the result headings")
+
+    def test_a_heading_shape_in_code_is_no_result_heading(self):
+        path = self.verification_replies()
+        thread = load(path)["replies"][0]["body"]
+        body = (f"{thread}\n\n```\n✅ **Major M-2**: Confirmed at {HEAD[:mod.SHORT_SHA]}.\n```"
+                "\n\nSee `the line\n✅ **C-1** here`.")
+        self.wording({"comment_lang": "en", "replies": [{"index": 0, "body": body}]})
+        mod.cmd_wording(URL, path)
+        self.assertEqual(load(path)["replies"][0]["body"], body)
+
+    def test_a_quote_with_a_comment_that_only_the_quote_line_forms_is_kept(self):
+        for text in ("The body is wrong. <!-- a\n\nb --> Still.", "a" * 188 + " `<!-- x -->`"):
+            with self.subTest(text=text):
+                path = self.verification_replies(text=text)
+                issue = load(path)["replies"][1]["body"]
+                self.wording({"comment_lang": "en", "replies": [{"index": 1, "body": issue}]})
+                mod.cmd_wording(URL, path)
+                self.assertEqual(load(path)["replies"][1]["body"], issue)
+
+    def test_the_results_of_findings_taken_out_of_a_reply_are_ignored(self):
+        path = self.verification_replies()
+        data = load(path)
+        issue = data["replies"][1]
+        issue.update(finding_ids=["M-5"], verified=["M-5"],
+                     body=issue["body"].split("\n\n💬 **Major M-6**")[0])
+        self.save(data, "replies.jsonl")
+        self.assertEqual(len(mod.validated_replies(load(path))), 2)
+        _, preview = self.preview(path)
+        self.assertNotIn("M-6", preview)
+        body = issue["body"].replace("the guard moved", "The guard now sits in the caller.")
+        self.wording({"comment_lang": "en", "replies": [{"index": 1, "body": body}]})
+        mod.cmd_wording(URL, path)
+        merged = load(path)["replies"][1]
+        self.assertEqual((merged["body"], [r["id"] for r in merged["results"]]),
+                         (body, ["M-5", "M-6"]))
+        data = load(path)
+        data["replies"][1]["results"] = data["replies"][1]["results"][1:]
+        self.save(data, "replies.jsonl")
+        with self.assertRaisesRegex(mod.Error, "malformed reply"):
+            mod.validated_replies(load(path))
+        self.wording({"comment_lang": "en", "replies": [{"index": 1, "body": body}]})
+        with self.assertRaisesRegex(mod.Error, "malformed reply"):
+            mod.cmd_wording(URL, path)
+
+    def test_malformed_results_are_refused_as_a_malformed_reply(self):
+        path = self.verification_replies()
+        written = load(path)
+        for broken in (lambda reply: reply.update(commit=1),
+                       lambda reply: reply.update(results="M-1"),
+                       lambda reply: reply["results"][0].update(id="M-2"),
+                       lambda reply: reply["results"][0].update(head="✅ **Major M-2**"),
+                       lambda reply: reply["results"][0].update(result="Not resolved."),
+                       lambda reply: reply["results"][0].update(quote=" ")):
+            data = json.loads(json.dumps(written))
+            broken(data["replies"][0])
+            self.save(data, "replies.jsonl")
+            wording = self.wording({"comment_lang": "en", "replies": [{"index": 0, "body": "x"}]})
+            with self.assertRaisesRegex(mod.Error, "malformed reply"):
+                mod.cmd_wording(URL, path)
+            self.assertTrue(os.path.exists(wording))
 
     def test_comments_and_replies_write_the_description(self):
         self.fake()
@@ -5116,7 +5507,8 @@ class Layout(PriorBase):
         with open(self.doc, "w", encoding="utf-8") as f:
             f.write(prior_doc_text([("M-1", "💬 Feedback — still broken")]))
         path = mod.cmd_replies(URL, self.dir, self.doc, "en")["path"]
-        self.save({"comment_lang": "en", "replies": [{"index": 0, "post_body": "Still."}]},
+        still = f"💬 **Major M-1**: Not resolved at {HEAD[:mod.SHORT_SHA]}. Still."
+        self.save({"comment_lang": "en", "replies": [{"index": 0, "post_body": still}]},
                   "wording-1.jsonl")
         mod.cmd_wording(URL, path)
         self.preview(path)

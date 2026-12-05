@@ -144,14 +144,27 @@ names.
 
 wording: merges every wording-*.jsonl next to <json_path>, each a single object, into it:
 comment_lang, the language comments go out in, with, per finding, summary (the recommendation for
-people, in the preview's language) and post_text, post_summary, post_categories, post_note (the
-wording that goes out, when it differs from the preview's), for a gate draft only, overview,
-which the review body shows after the verdict, and post_overview, or, per reply by its index among
-the reply records, post_body. It changes nothing else in the file, removes the merged files, so
-that a later run cannot undo an edit to the file, and prints the selected findings and the earlier
-findings with a note that no wording has covered yet, and overview when a gate draft has none. A
-wording file it cannot merge is removed and named in the error, with nothing merged and the other
-files kept, so that a writer run again replaces it.
+people) and text (the finding rewritten for people), and, per earlier finding with a note, note
+(the note rewritten for people), all three in the preview's language, and post_text, post_summary,
+post_categories, post_note (the wording that goes out, when it differs from the preview's), for a
+gate draft only, overview, which the review body shows after the verdict, and post_overview, or,
+per reply by its index among the reply records, body (the reply rewritten for people, in the
+preview's language) and post_body, at least one of the two. A text, note, or body takes the place
+of the one the file holds and must hold more than white space; text is only for a finding, and
+note only for an earlier finding with a note. A note, post_note, or post_categories holds no line
+break. Wording is refused when what goes out, previewed or posted, would show other blocking marks
+than the draft's, the marks collect reads back from the user's comments: a selected finding's
+comment shows its own, if any, and the review body, with every selected finding in it, those of
+the earlier findings and then those of the selected findings; a rewritten reply shows none. A
+rewrite of a reply with results keeps the result headings in their order and adds no other,
+counting the headings that start a line outside code, after any indent or list marker: its
+body keeps each heading followed by its result sentence at the start of a line, and each quote
+after its heading, and its post_body, which may be translated, keeps the commit after each
+heading. It changes nothing else in the file, removes the merged files, so that a later run cannot
+undo an edit to the file, and prints the selected findings and the earlier findings with a note
+that no wording has covered yet, and overview when a gate draft has none. A wording file it cannot
+merge is removed and named in the error, with nothing merged and the other files kept, so that a
+writer run again replaces it.
 
 comments: writes <tmp_dir>/comments.jsonl, a record file whose metadata line holds viewer, the
 authenticated user, with the pull request's comments, with their IDs and times, in review_comment,
@@ -182,14 +195,19 @@ commit record.
 replies: writes <tmp_dir>/replies.jsonl, a replies file, from the verification in <document> and
 the targets in <tmp_dir>/prior.jsonl, and <tmp_dir>/pr-body.jsonl. A finding verified earlier gets
 a reply only when the verification no longer holds; otherwise it is printed in unchanged. A reply
-outside threads quotes each finding.
+outside threads quotes each finding. Each reply records commit, the short SHA its result sentences
+name, and results, what it wrote of each finding in order: id, head, the emoji and heading such as
+✅ **Major M-1**, result, the result sentence, and quote, the quote line, null in a thread.
 
 preview: writes <json_path minus .jsonl>-preview.md, what post would send in the preview's
 language, and -post.md, the same in the wording that goes out. The file is draft.jsonl, whose
 metadata line holds kind, or a replies file, a record file whose metadata line holds no kind, with
 reply records {kind: thread|review|issue_comment|issue, target_id, finding_ids, body, post_body,
-selected (default true), verified}. For a draft, wording_missing holds what wording would print as
-missing, an empty recommendation or not.
+selected (default true), verified, and, from replies, commit and results, where the results of
+findings taken out of finding_ids are ignored}. For a draft,
+wording_missing holds what wording would print as missing, an empty recommendation or not.
+With none missing, a draft is refused, with nothing written, when what goes out would show other
+blocking marks than the draft's, as wording checks, under the selection and wording it holds then.
 post_differs holds the IDs of what goes out in other wording than the preview's, a reply with no
 finding IDs by its kind and target, verdict_labels for the verdict heading, and overview for the
 overview. Findings not posted are listed with Critical and Major first, marked. A reply shows a
@@ -199,7 +217,8 @@ For a gate draft, it first waits for GitHub to compute whether the pull request 
 records the verdict it shows as previewed_verdict.
 
 post: sends it. A review needs its wording and its head unchanged, is sent as one pending
-review, and cannot be sent twice. A gate draft also needs its verdict to match
+review, and cannot be sent twice. Before anything goes out, it is refused as preview refuses a
+draft that would show other blocking marks. A gate draft also needs its verdict to match
 previewed_verdict, its merge base unchanged, and its since still the commit since picks, and gives
 BLOCK when a selected finding or an earlier finding still open is blocking, or the pull request has
 merge conflicts. When a call fails, the review's state decides:
@@ -287,8 +306,10 @@ PRIOR_VERIFIED = "✅ Verified — Verified at an earlier commit"
 POSTED_STATES = ("open", "declined", "verified", "withdrawn")
 SKIP_REASONS = ("other_kind", "no_problem")
 COMMENT_LANG_RE = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]+)*")
-FINDING_WORDING = ("summary", "post_text", "post_summary", "post_categories", "post_note")
+FINDING_WORDING = ("summary", "text", "note", "post_text", "post_summary", "post_categories",
+                   "post_note")
 OVERVIEW_WORDING = ("overview", "post_overview")
+REPLY_WORDING = ("body", "post_body")
 SEVERITIES = {"C": "Critical", "M": "Major", "mi": "Minor", "I": "Info"}
 SERIOUS = ("Critical", "Major")
 VERDICTS = ("PASS", "BLOCK")
@@ -457,6 +478,12 @@ BLOCKING_MARK_RE = re.compile(
     rf"({'|'.join(map(re.escape, BLOCKING_WORDS))})(?=[\s:]|\Z)",
     re.M,
 )
+# The emoji and heading that open a result in a verification reply, such as ✅ **Major M-1**.
+RESULT_HEADING_RE = re.compile(
+    rf"[✅💬➖]\ufe0f? \*\*(?:(?:{'|'.join(SEVERITIES.values())}) )?{FINDING_ID}\*\*")
+# A result heading that starts a line, after any indent or list marker.
+RESULT_LINE_RE = re.compile(
+    rf"^[ \t]*(?:[-+*][ \t]+|[0-9]+[.)][ \t]+)?({RESULT_HEADING_RE.pattern})", re.M)
 
 PullRequest = namedtuple("PullRequest", "host repo owner name number url")
 
@@ -1078,14 +1105,20 @@ def is_backed(item, own_outside):
         key != item["holder"] and when > item["created_at"] for key, when in own_outside)
 
 
+def marks_in(text):
+    """The finding ID and blocking word of each mark a comment's text shows outside code, in
+    order.
+    """
+    # Only code still matches in visible text; the placeholder keeps what follows a code span off
+    # the start of a line.
+    return BLOCKING_MARK_RE.findall(HTML_COMMENT_RE.sub("`", without_comments(text).strip()))
+
+
 def blocking_marks(comments):
     """Whether the comments, oldest first, last show each finding ID as blocking, outside code."""
     marks = {}
     for comment in comments:
-        # Only code still matches in visible text; the placeholder keeps what follows a code span
-        # off the start of a line.
-        text = HTML_COMMENT_RE.sub("`", visible_body(comment))
-        for fid, word in BLOCKING_MARK_RE.findall(text):
+        for fid, word in marks_in(comment.get("body") or ""):
             marks[fid] = BLOCKING_WORDS[word]
     return marks
 
@@ -1901,9 +1934,37 @@ def validated_replies(data):
         entry.setdefault("posted", False)
         ids = entry.setdefault("finding_ids", [])
         verified = entry.setdefault("verified", [])
-        if not finding_ids_only(ids) or not finding_ids_only(verified) or set(verified) - set(ids):
+        if (not finding_ids_only(ids) or not finding_ids_only(verified) or set(verified) - set(ids)
+                or not valid_results(entry)):
             raise Error(f"malformed reply: {entry!r}")
     return replies
+
+
+def valid_results(entry):
+    """Whether the results replies recorded, if any, name the reply's findings in order, each with
+    its heading, a result sentence that names the commit, and a quote or null; the results of
+    findings taken out of finding_ids are not checked.
+    """
+    if "results" not in entry:
+        return True
+    commit, results = entry.get("commit"), entry["results"]
+    if not (isinstance(commit, str) and re.fullmatch(r"[0-9a-f]+", commit)
+            and isinstance(results, list) and all(isinstance(r, dict) for r in results)):
+        return False
+    current = current_results(entry)
+    if [r["id"] for r in current] != entry["finding_ids"]:
+        return False
+    return all(
+        isinstance(r.get("head"), str) and RESULT_HEADING_RE.fullmatch(r["head"])
+        and r["head"].endswith(f"**{severity_of(r['id'])} {r['id']}**")
+        and isinstance(r.get("result"), str) and commit in r["result"]
+        and (r.get("quote") is None or isinstance(r["quote"], str) and r["quote"].strip() != "")
+        for r in current)
+
+
+def current_results(entry):
+    """The results of the findings the reply still names, in order."""
+    return [r for r in entry["results"] if r.get("id") in entry["finding_ids"]]
 
 
 def reply_text(entry, post):
@@ -1961,6 +2022,8 @@ def cmd_preview(pr_url, path):
     pr = checked_pr(pr_url)
     data = read_post_file(path)
     if is_draft(data):
+        if not wording_missing(data):
+            check_marks(data)
         view = view_for_draft(pr, data)
         text, summary = preview_review(data, view, False)
         post_text, _ = preview_review(data, view, True)
@@ -1988,12 +2051,69 @@ def merge_wording(data, wording):
     for entry in wording.get("findings", []):
         if not isinstance(entry, dict):
             raise Error(f"malformed wording: {entry!r}")
-        known = [e for e in [*data["findings"], *data["prior"]] if e["id"] == entry.get("id")]
+        known = [(kind, e) for kind in ("findings", "prior") for e in data[kind]
+                 if e["id"] == entry.get("id")]
         values = {k: entry[k] for k in FINDING_WORDING if k in entry}
         if not known or not all(isinstance(v, str) for v in values.values()):
             raise Error(f"malformed wording: {entry!r}")
-        known[0].update(values, worded=True)
+        kind, record = known[0]
+        for field in ("text", "note"):
+            if field in values and field != replaceable(kind, record):
+                raise Error(f"malformed wording: {record['id']} has no {field} to replace: "
+                            f"{entry!r}")
+            if field in values and not values[field].strip():
+                raise Error(f"malformed wording: {field} is blank: {entry!r}")
+        # A result line of the review body holds note and post_note, and a heading post_categories.
+        for field in ("note", "post_note", "post_categories"):
+            if field in values and ("\n" in values[field] or "\r" in values[field]):
+                raise Error(f"malformed wording: {field} holds a line break: {entry!r}")
+        record.update(values, worded=True)
     data.update(overview)
+    check_marks(data)
+
+
+def check_marks(draft):
+    """Refuses wording under which a comment or the review body, previewed or posted, would show
+    other blocking marks than the draft's, with every selected finding in the body.
+    """
+    selected = [f for f in draft["findings"] if f["selected"]]
+    plan = {"verdict": "PASS" if draft["kind"] == "gate" else None, "label": "PASS",
+            "post_label": "PASS", "conflict": False, "selected": selected}
+    for post in (False, True):
+        lang = draft.get("comment_lang", draft["lang"]) if post else draft["lang"]
+        labels = labels_for(lang)
+        for f in selected:
+            for with_location in (False, True):
+                block = finding_block(comment_view(f, post), lang, with_location)
+                refuse_marks(marks_in(block), drafted_marks([f], labels),
+                             f"the comment of {f['id']}", post)
+        expected = drafted_marks(draft["prior"], labels, True) + drafted_marks(selected, labels)
+        refuse_marks(marks_in(review_body(draft, plan, selected, post)), expected,
+                     "the review body", post)
+
+
+def drafted_marks(records, labels, always=False):
+    """The marks the records' blocking puts in what goes out, in order; a finding without blocking
+    shows none, unless always.
+    """
+    return [(r["id"], labels["blocking" if r["blocking"] else "non_blocking"])
+            for r in records if always or "blocking" in r]
+
+
+def refuse_marks(found, expected, where, post):
+    if found == expected:
+        return
+    extra, lacking = Counter(found) - Counter(expected), Counter(expected) - Counter(found)
+    ids = list(dict.fromkeys(fid for fid, _ in [*extra, *lacking])) or [fid for fid, _ in found]
+    raise Error(f"malformed wording: {where}, as {'posted' if post else 'previewed'}, would show "
+                f"other blocking marks than the draft's for {', '.join(ids)}")
+
+
+def replaceable(kind, record):
+    """The field of a draft's findings or prior record that wording may replace, if any."""
+    if kind == "findings":
+        return "text"
+    return "note" if record["note"] else None
 
 
 def merge_reply_wording(data, wording):
@@ -2001,9 +2121,54 @@ def merge_reply_wording(data, wording):
     for entry in wording.get("replies", []):
         index = entry.get("index") if isinstance(entry, dict) else None
         valid = type(index) is int and 0 <= index < len(replies)
-        if not valid or not isinstance(entry.get("post_body"), str):
+        values = {k: entry[k] for k in REPLY_WORDING if k in entry} if valid else {}
+        if not values or not all(isinstance(v, str) for v in values.values()):
             raise Error(f"malformed wording: {entry!r}")
-        replies[index]["post_body"] = entry["post_body"]
+        if "body" in values and not values["body"].strip():
+            raise Error(f"malformed wording: body is blank: {entry!r}")
+        reply = replies[index]
+        if "results" in reply:
+            for field, text in values.items():
+                check_results(reply, index, field, text)
+        reply.update(values)
+        shown = marks_in(shown_reply(reply, False)) + marks_in(shown_reply(reply, True))
+        if shown:
+            ids = ", ".join(dict.fromkeys(fid for fid, _ in shown))
+            raise Error(f"malformed wording: reply {index} would show blocking marks for {ids}")
+
+
+def check_results(reply, index, field, text):
+    """Refuses a rewrite of a verification reply that drops what replies wrote of a result: body
+    keeps each heading with its result sentence at the start of a line, and each quote, and
+    post_body, which may be translated, each heading and the commit. Either shows the headings
+    in order, with no other, counting only those that start a line outside code, after any
+    indent or list marker.
+    """
+    visible = without_comments(text).replace("\r\n", "\n")
+    # Only code still matches in visible text; masking it keeps the offsets and leaves no line
+    # start inside code.
+    masked = HTML_COMMENT_RE.sub(lambda m: "`" * len(m.group(0)), visible)
+    results = current_results(reply)
+    found = list(RESULT_LINE_RE.finditer(masked))
+    heads = [r["head"] for r in results]
+    if [m.group(1) for m in found] != heads:
+        raise Error(f"malformed wording: the {field} of reply {index} shows the result headings "
+                    f"{[m.group(1) for m in found]}, not {heads}")
+    starts = [m.start(1) for m in found] + [len(visible)]
+    for result, start, end in zip(results, starts, starts[1:]):
+        segment = visible[start:end]
+        quote = result.get("quote") and without_comments(result["quote"]).rstrip()
+        if field == "post_body":
+            lost = None if reply["commit"] in segment else f"the commit {reply['commit']}"
+        elif f"\n{result['head']}: {result['result']}" not in f"\n{visible}":
+            lost = "its result sentence at the start of a line"
+        elif quote and f"\n{quote}" not in f"\n{segment}":
+            lost = "its quote"
+        else:
+            lost = None
+        if lost:
+            raise Error(f"malformed wording: the {field} of reply {index} drops {lost} for "
+                        f"{result['id']}")
 
 
 def merge_wording_file(data, name):
@@ -2150,6 +2315,7 @@ def post_review(pr, path, draft):
     missing = wording_missing(draft)
     if not draft.get("comment_lang") or missing:
         raise Error(f"the wording is not complete, run gh-review.py wording first: {missing}")
+    check_marks(draft)
     previewed = draft.get("previewed_verdict")
     if draft["kind"] == "gate" and previewed != plan["verdict"]:
         shown = f"the preview showed {previewed}" if previewed else "no preview was made"
@@ -2501,7 +2667,7 @@ def cmd_replies(pr_url, tmp_dir, document, lang):
     posted = {f["id"]: f for f in prior}
     earlier = {f["id"] for f in prior if f.get("verified")}
     replies, body_lines, body_ids, body_verified, unverified = [], [], [], [], []
-    unchanged = []
+    unchanged, body_results = [], []
     for finding in findings:
         fid, verification = finding["id"], finding["metadata"].get("Verification", "")
         source = posted.get(fid)
@@ -2518,24 +2684,30 @@ def cmd_replies(pr_url, tmp_dir, document, lang):
             continue
         as_recommended = note.startswith("[as-recommended]")
         note = re.sub(r"^\[(?:as-recommended|differs)\]\s*", "", note)
+        head = f"{'✅' if verified else '💬'} **{severity_of(fid)} {fid}**"
+        result = labels["confirmed" if verified else "not_resolved"].format(sha=short)
         if verified:
-            text = f"✅ **{severity_of(fid)} {fid}**: {labels['confirmed'].format(sha=short)}"
+            text = f"{head}: {result}"
             if not as_recommended and note:
                 text += f" {note}"
         else:
-            result = labels["not_resolved"].format(sha=short)
-            text = f"💬 **{severity_of(fid)} {fid}**: {result} {note}"
+            text = f"{head}: {result} {note}"
+        written = {"id": fid, "head": head, "result": result, "quote": None}
         if target["kind"] == "thread":
             replies.append({"kind": "thread", "target_id": target["id"], "finding_ids": [fid],
-                            "body": text, "verified": [fid] if verified else []})
+                            "body": text, "verified": [fid] if verified else [],
+                            "commit": short, "results": [written]})
         else:
-            body_lines.append(text + quoted_finding(source))
+            quote = quoted_finding(source)
+            body_lines.append(text + quote)
             body_ids.append(fid)
+            body_results.append({**written, "quote": quote.lstrip("\n") or None})
             if verified:
                 body_verified.append(fid)
     if body_lines:
         replies.append({"kind": "issue", "target_id": None, "finding_ids": body_ids,
-                        "body": "\n\n".join(body_lines), "verified": body_verified})
+                        "body": "\n\n".join(body_lines), "verified": body_verified,
+                        "commit": short, "results": body_results})
     path = os.path.join(tmp_dir, "replies.jsonl")
     write_records(path, {"replies": replies}, REPLIES)
     return {"path": path, "replies": len(replies), "unverified": unverified,
