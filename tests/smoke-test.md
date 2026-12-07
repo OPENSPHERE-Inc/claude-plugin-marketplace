@@ -1,0 +1,121 @@
+# Manual Smoke Test
+
+The plugins have no end-to-end test suite. Install them from a local checkout or the
+marketplace and exercise the scenarios below.
+
+## Install
+
+```
+/plugin marketplace add <path-or-OPENSPHERE-Inc/claude-plugin-marketplace>
+/plugin install creview@opensphere-inc
+/plugin install cdev@opensphere-inc
+/plugin install cgh@opensphere-inc
+```
+
+## Scenarios
+
+- `/creview:start`, `/creview:triage`, `/creview:respond`, and `/creview:resolve` in a project
+  that has its own `.claude/agents/`, or in one that has none, to test the `general-purpose`
+  fallback.
+- `/creview:respond` on a document whose fixes edit an AI-facing prompt file.
+  It runs the prompt review and the interpretation test.
+  The test needs nested sub-agent spawning of depth 2, or reports the files as untested.
+- `/creview:respond` on a document with a finding whose plan edits both code and a README
+  that describes it.
+  Check that:
+  - The README matches the fixed code.
+  - The finding gets one new `Status:` line.
+- `/creview:start` with a pull request URL, both with HEAD at the pull request's head and with
+  HEAD elsewhere, where it reviews in a worktree.
+  It needs an authenticated `gh`.
+- `/creview:triage`, `respond`, and `resolve` on the review document of that pull request
+  review, with HEAD elsewhere.
+  They work in a worktree of the pull request.
+- `/creview:triage` and `/creview:resolve` with a pull request URL.
+  They compile a review document from its comments.
+  `/creview:triage` leaves out threads resolved on GitHub, and `/creview:resolve` keeps them.
+  They need an authenticated `gh`.
+- `/creview:rounds` on a branch whose only change is to a README, with a statement in it that
+  contradicts the code.
+  Check that:
+  - The loop ends after the first round whose fixes edit only documentation files, with the
+    end reason `converged`.
+  - The final report gives the end reason as converged with only documentation text fixes.
+  - With `--strict-docs`, a run that starts from the branch as it was before the first run goes
+    on to another round after such a round.
+- `/creview:rounds` on a branch whose only change is to a docstring or a comment in source code,
+  with a statement in it that contradicts the code.
+  Check that:
+  - The loop ends after the first round whose fixes edit only documentation text, with the end
+    reason `converged`.
+  - The final report gives the end reason as converged with only documentation text fixes.
+- `/cdev:coding`, in a runtime with background subagents and inter-agent messaging, on each of
+  the following:
+  - A task without AI-facing prompt files.
+  - A task that edits them.
+    It needs a teammate to be able to launch sub-agents.
+  - A task whose design adds a file no coder of the Step 1 team can hold, such as a new script
+    for prompt files to invoke when the task edits only prompt files.
+    The team re-formation after the design gives that file to a new coder, paired with a
+    reviewer of its domain.
+  - A task that changes code and the documentation that describes it.
+    The documentation cells start after every code cell has closed, and a writer teammate,
+    which holds no code, writes the documentation.
+  - A task that changes only documentation.
+    No code cell starts.
+  - A task run with `--worktree` and given a `--handoff` that names a turning point, a branch
+    with its commit, and asks to return a file that is not documentation, such as a script, to it.
+    A coder teammate restores the file with the installed plugin's `restore.sh`.
+    Check that:
+    - The file has its content at the turning point's commit in the worktree the teardown
+      kept, or on the branch the run reports when it kept none.
+    - The coder reports no refused entry.
+  - The same task, asking instead to return a documentation file, such as a README.
+    The design lists the file as a documentation change, and a writer teammate returns the
+    file with the installed plugin's `restore.sh`, then brings its statements about the code in
+    line with the code.
+    Check that:
+    - In the worktree the teardown kept, or on the branch the run reports when it kept none,
+      the file has its content at the turning point's commit, apart from statements about the
+      code that the writer brought in line with the code.
+    - The design's restore list does not name the file.
+    - The writer reports no refused entry.
+  - A task that spans several concerns, run with `--worktree` and `--result`.
+    Check that:
+    - The branch holds several commits on top of the starting HEAD.
+    - Each commit has a message that follows the repository's commit conventions.
+    - The worktree is removed with no uncommitted change left.
+    - The result file's `commit_count` equals the number of commits.
+    - The result file's `commit_warning` is null.
+  - A task run with `--commit` and without `--worktree`, given an `--output` directory in the
+    repository outside `.claude/tmp` and an untracked `--handoff` file in the repository.
+    Check that:
+    - The current branch holds at least one commit on top of the starting HEAD.
+    - None of those commits holds the design documents, the handoff file, or anything under
+      `.claude/tmp`.
+- `/cdev:loop --max-sendbacks 0 --max-generations 1` on a small task.
+  It needs what `/cdev:coding` and `/creview:rounds` need, and runs one cycle and a
+  post-mortem.
+  Check that:
+  - The branches `{branch}`, `{branch}-g1`, and `{branch}-tp/*` exist.
+  - The run directory exists with `state.jsonl`, `loop-summary.md`, and each result file.
+  - `{branch}` points at the same commit as `{branch}-g1`.
+- `/cdev:loop` once more with the same options and task, adding `--cleanup`.
+  Check that:
+  - `{branch}` has the tree of `{branch}-g1`.
+  - `{branch}` descends from `start_commit` in `state.jsonl`, and
+    `git rev-list --count {start_commit}..{branch}` equals its `cleanup.count`.
+  - `{branch}-g1` is still at `cleanup.head`, and each turning point is at the commit
+    `turning_points` records.
+  - `loop-summary.md` shows the restack.
+- A `/cdev:loop` run in which a review stopped on a divergence and the work was sent back.
+  Check that, for the cycle the send-back started:
+  - Its `{branch}-tp/g{g}c{c}-review-base` is at the second-to-last entry of `round_start_revs`
+    in the previous cycle's `rounds-result.jsonl`.
+  - Its `review_base` in `state.jsonl` is that name.
+  - Its Round 1 review document, the first entry of `doc_paths` in its `rounds-result.jsonl`,
+    names that turning point as the base in the scope its header gives.
+
+Exercise `/cgh:review`, `/cgh:gate`, `/cgh:respond`, and `/cgh:resolve` on a pull request of a
+scratch repository: they post to GitHub under your account.
+
