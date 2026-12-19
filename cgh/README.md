@@ -136,8 +136,8 @@ comment records nothing.
   when its problem is one the gate looks for, unless the code shows it absent. An unanswered one
   counts only when its problem is one the gate looks for and holds in the code.
 
-- **BLOCK** (Request Changes): a posted finding or an earlier gate finding still unverified is
-  blocking, or the pull request has merge conflicts.
+- **BLOCK** (Request Changes): a posted finding or an earlier gate finding still not resolved or
+  not verified is blocking, or the pull request has merge conflicts.
 - **PASS** (Comment): otherwise. PASS is not an approval.
 
 With `--force-comment`, a BLOCK goes out as Comment as well, never as Request Changes.
@@ -189,11 +189,25 @@ remains, so that the author knows where the pull request stands before reading t
 Findings are placed and tagged as in `/cgh:review`.
 
 Run it again after fixes until it passes. A later run verifies the earlier gate findings at the
-current head with `/creview:resolve`, reports them in the review body, and reviews the whole
-pull request again. To accept an earlier finding without a fix, tell the skill to waive it:
-later runs do not report it again. Earlier findings already verified are checked again: one that
-still holds is left out of the review body, and one that no longer holds counts as unverified
-again.
+current head with `/creview:resolve` and reviews the whole pull request again.
+
+- Each verification result goes out as a reply to the comment that raised the finding, as with
+  `/cgh:resolve`.
+  - A finding raised in a thread gets a reply in that thread.
+  - Findings raised outside threads, such as in a review body, get one comment on the pull
+    request that quotes each of them.
+  - Each reply names the commit checked at. When the code follows the fix the finding
+    recommended, the reply leaves out the details.
+- The review body lists each earlier finding with only its ID, whether it blocks, and its state:
+  resolved, not resolved, not verified, or waived.
+  - A finding not resolved or not verified links to the thread or comment that raised it.
+  - A finding left without a verification result shows as not verified and gets no reply.
+- The preview shows the replies with the review. The post sends the review first, then the
+  replies.
+- To accept an earlier finding without a fix, tell the skill to waive it at the preview: it gets
+  no reply, and later runs do not report it again.
+- Earlier findings already verified are checked again. One that still holds is left out of the
+  review body and gets no reply, and one that no longer holds is reported as not resolved again.
 
 Each finding is verified against the code and the title and description together, since a problem
 can lie in either or in a mismatch between them. A claim the code contradicts is resolved once the
@@ -349,7 +363,7 @@ For posting, the skill rewrites the following text from the review documents, ev
 already in the description's language:
 
 - Each finding `/cgh:review` or `/cgh:gate` posts, as described under [`/cgh:review`](#cghreview).
-- The note on each earlier finding's result in a `/cgh:gate` review body.
+- The note on each earlier finding's result in a `/cgh:gate` reply.
 - The note on each verification result in a `/cgh:resolve` reply. The heading, the result with
   its commit, and any quote stay as written.
 
@@ -385,7 +399,8 @@ exceptions listed there.
 
 An earlier gate finding keeps the judgment it was posted with: a finding on the description or
 on documentation text that a run with `--strict-docs` posted as blocking still blocks a later
-run without it while it is unverified. You can change the judgment at the preview.
+run without it while it is not resolved or not verified. You can change the judgment at the
+preview.
 
 ## `--trust`
 
@@ -425,7 +440,8 @@ The state lives on the pull request, so a later run needs nothing from an earlie
 - `/cgh:review` looks at every comment and `/cgh:respond` handles every comment, whoever wrote it.
   `/cgh:resolve` checks only your own findings, and `/cgh:gate` only its own, while it reads every
   comment for discussions. Dismissing a review drops its findings from those checks and from those
-  discussions.
+  discussions, along with every reply in its threads, such as the verification replies of a later
+  `/cgh:gate` run.
 - A thread marked resolved on GitHub counts as dealt with in `/cgh:respond`, and the skill reports
   how many it left out.
 - A sub-agent reads which finding IDs your comments use, in context, from their visible text. New
@@ -442,9 +458,20 @@ The state lives on the pull request, so a later run needs nothing from an earlie
 ## Limitations
 
 - A failed call during a post is resolved from the review's state on GitHub: a review that went
-  out anyway counts as posted, and one still pending is deleted. When the state cannot be read,
-  the skill says so and refuses to post the same draft again: check the pull request before you
-  run it again.
+  out anyway counts as posted, and one still pending is deleted.
+  - When the state cannot be read, the skill says so and refuses to post the same draft again:
+    check the pull request before you run it again.
+  - A `/cgh:gate` draft with verification replies to send is the exception: posting it again
+    reads the review's state first, and sends the replies only when the review went out. When
+    the review did not go out, it sends nothing, and you run the skill again from the start.
+- `/cgh:gate` sends its review first and then its verification replies, one at a time.
+  - Before anything goes out, it refuses to post when a thread a reply answers is no longer on
+    the pull request.
+  - When a reply fails, or the review reads back differently, after the review went out, the
+    error names the review. Posting the same draft again sends only the replies not sent yet,
+    even to a pull request closed since then.
+  - A thread deleted after that check makes its reply fail on every post, holding back the
+    replies not sent yet, until you tell the skill to leave that reply out.
 - When the pull request moves between the review and the post, the skill refuses to post, and
   you run it again: the findings' line numbers belong to the reviewed head.
 - `/cgh:gate` waits for GitHub to compute whether the pull request merges, and refuses to post

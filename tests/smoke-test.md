@@ -128,3 +128,21 @@ marketplace and exercise the scenarios below.
 Exercise `/cgh:review`, `/cgh:gate`, `/cgh:respond`, and `/cgh:resolve` on a pull request of a
 scratch repository: they post to GitHub under your account.
 
+- `/cgh:gate` on a pull request with two bugs on changed lines and a description that claims a
+  change the diff does not make, such as an update to a file the diff does not touch, posted as
+  BLOCK with two inline findings and one in the review body.
+  Fix one bug, push, and run `/cgh:gate` again. At its preview, waive the finding on the other
+  bug, change whether the finding on the description blocks, then post.
+  Check that:
+  - The thread of the fixed bug has a reply with its result and the commit checked at.
+  - The thread of the waived finding has no reply.
+  - The finding on the description has a reply in one comment on the pull request, with its
+    result followed by a quote of the finding.
+  - The new review body lists each earlier finding with only its ID, whether it blocks, and its
+    state, and the link on the line of the finding on the description opens the review that
+    raised it.
+  - Running `/cgh:gate` once more with no change reads that state back:
+    - The finding on the fixed bug is in `unchanged`, and the waived finding is not checked.
+    - The finding on the description keeps the blocking judgment set at the second run's
+      preview, and `blocking_fallback` is empty.
+
