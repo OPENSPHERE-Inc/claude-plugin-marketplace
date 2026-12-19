@@ -27,7 +27,7 @@ When the argument is `$ARGUMENTS`, interpret it as the coding task and options. 
 ## Options
 
 - `--branch {name}` (default `cdev-loop-{timestamp}`) — The output branch's name, and the prefix of the work branches and turning points (§ Names and paths).
-- `--max-sendbacks N` (default 2, range 0–5) — The maximum number of send-backs per generation.
+- `--max-sendbacks N` (default: set per generation by § Send-back limit; range 0–9) — The maximum number of send-backs per generation.
 - `--max-generations N` (default 3, range 1–5) — The maximum number of generations.
 - `--pursuit` (default OFF) — Let the post-mortem also redo a generation with no residual problem when a clearly better approach can be shown.
 - `--cleanup` (default OFF) — On a normal end, create the output branch at the head of commits that restack the adopted generation's changes from the start commit (§ Cleanup).
@@ -75,12 +75,13 @@ Write:
 ```json
 {"task": "<task>", "timestamp": "...", "repo_root": "<abs>", "loop_dir": "<abs>",
  "skill_dir": "<abs>", "start_commit": "<S>", "branch": "<loop_branch>", "doc_lang": "<chat language>",
- "limits": {"max_sendbacks": 2, "max_generations": 3, "pursuit": false, "cleanup": false,
+ "limits": {"max_sendbacks": null, "max_generations": 3, "pursuit": false, "cleanup": false,
             "strict_docs": false},
  "coding_args": "<pass-through options or empty>", "rounds_args": "<same>",
  "position": {"generation": 1, "cycle": 2, "step": "review"},
  "generations": [
-   {"generation": 1, "work_branch": "...-g1", "sendbacks": 1, "unresolved_divergence": false,
+   {"generation": 1, "work_branch": "...-g1", "changed_lines": 812, "sendback_limit": 3,
+    "sendbacks": 1, "unresolved_divergence": false,
     "cycles": [
       {"cycle": 1, "handoff": null, "review_base": "...-tp/g1c1-coding-start",
        "coding": {"started": true, "skill_dir": "<abs>", "result_path": "...",
@@ -101,6 +102,8 @@ Write:
 
 - `skill_dir` at the top level: this skill's base directory, which the Skill tool showed when it invoked this skill.
 - `position.step`: `init`, `coding`, `review`, `sendback`, `postmortem`, or `finish`.
+- `limits.max_sendbacks`: the `--max-sendbacks` value, null when it is not given.
+- `changed_lines` / `sendback_limit`: written by § Send-back limit; null until then.
 - `coding` / `review`: `started` and `skill_dir` at the invocation, the other fields from the result file.
 - `review_base`: the name of the TP the cycle's `/creview:rounds` takes as `--base`. In a send-back's new cycle, null until Step 4 step 2 writes it.
 - `turning_points[].kind`: `coding-start` for a TP-A, `coding-done` for a TP-B, `review-base` for a TP-R.
@@ -125,6 +128,10 @@ When you cannot tell your position from context, Read this file and the `SKILL.m
   - Otherwise the inner skill is still running in this session: do not invoke it again; continue as its leader, Reading `{skill_dir}/SKILL.md` when its instructions are not in context.
 - When `position.step` is `sendback`, Step 4 step 1 is done: continue from its step 2, or from its step 3 when the cycle's `review_base` is not null.
 - When the generation's `postmortem` records a verdict, continue from Step 5 step 5 with it. Writing a handoff and launching a post-mortem whose verdict is not recorded only overwrite their outputs: redo them.
+
+## Send-back limit
+
+Each generation's send-back limit is fixed when the TP-B of its first cycle is recorded (Step 2 step 5). Let L be the sum of the insertions and deletions that `git diff --shortstat {S} {TP-B}` prints, 0 when it prints nothing. The limit is the `--max-sendbacks` value when given, otherwise `min(9, 2 + floor(L / 500))`. Record L in the generation's `changed_lines` and the limit in its `sendback_limit`, in one write.
 
 ## Handoff
 
@@ -206,7 +213,7 @@ Never change the main working tree's sources. Between phases, stay at `{repo_roo
 
 5. Once it returns, Read `coding-result.jsonl`.
    - The coding phase ended abnormally when the file is missing or is not valid JSON, `aborted` is not null, or `kept_worktree` is not null: end as an error (Step 6).
-   - Otherwise record its results and warnings (§ State file), create TP-B at the work branch's head, record it, and go to Step 3, even when QA or the interpretation test did not pass.
+   - Otherwise record its results and warnings (§ State file), create TP-B at the work branch's head, and record it. When c = 1, fix the generation's send-back limit (§ Send-back limit). Go to Step 3, even when QA or the interpretation test did not pass.
 
 ## Step 3 — Review phase
 
@@ -222,7 +229,7 @@ Never change the main working tree's sources. Between phases, stay at `{repo_roo
    - The file is missing or unreadable, `error` is not null, `kept_worktree` is not null, or `end_reason` is none of `converged`, `max-rounds`, and `divergence`: end as an error (Step 6).
    - `converged` or `max-rounds`: go to Step 5.
    - `divergence` with `divergence_report_path` null or naming no file: record a warning, set the generation's `unresolved_divergence` to true, and go to Step 5.
-   - `divergence` while the generation's `sendbacks` is below `--max-sendbacks`: go to Step 4.
+   - `divergence` while the generation's `sendbacks` is below its `sendback_limit`: go to Step 4.
    - `divergence` otherwise: set `unresolved_divergence` to true and go to Step 5.
 
 ## Step 4 — Send-back
@@ -271,7 +278,7 @@ Never change the main working tree's sources. Between phases, stay at `{repo_roo
 3. On a normal end, create the output branch `{loop_branch}` at the output commit. When that fails, the end stays normal: record the error in `end`, with `output_branch` null, and in `warnings`, and report where the result is: without a restack, that the adopted generation's work branch holds the same commit; after a restack, C's SHA, and that it has the work branch's tree but a different history. On an error end, create no output branch.
 4. Record `end`, and write `{loop_dir}/loop-summary.md` in `{doc_lang}`, following `${CLAUDE_PLUGIN_ROOT}/rules/document.md`, with:
    - the end reason of each generation and cycle, and on an error end, the step it stopped in and the error;
-   - the send-backs, each post-mortem's verdict (`summary_line`, and `basis` for a redo), and the adopted generation;
+   - the send-backs with each generation's `sendback_limit` and `changed_lines`, each post-mortem's verdict (`summary_line`, and `basis` for a redo), and the adopted generation;
    - on a normal end under `--cleanup`, the result of the restack (the commit count and each subject, or why it skipped or fell back), that the original history stays on the adopted generation's work branch, and that no intermediate commit was built or tested. Take the subjects from `build`'s output or, when it is not in context, from `git log` of the commits from S to `cleanup.commit`;
    - the TPs, and this command for the user to delete them all: `git for-each-ref --format='%(refname:short)' 'refs/heads/{loop_branch}-tp/' | xargs git branch -D`;
    - the warnings, and any worktree kept.
