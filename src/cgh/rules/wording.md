@@ -15,7 +15,7 @@
 
 ## 指摘
 
-`/cgh:review` と `/cgh:gate` 用。入力: draft の `finding` 行（`id`: その指摘を投稿するときの ID、`doc_id`: `{document_path}` でのその指摘の ID、`categories`: `/` で連結したラベル、`text`、`recommendation`: 見積の計画を編集ごとに持つか、`{document_path}` の指摘 `doc_id` の `Estimate:` が `🔻 Downgrade` なら降格の理由を 1 件だけ持つ一覧で、見積がどちらも示さなければ空、`selected`: その指摘を投稿するなら true、`/cgh:gate` では `blocking`）、`/cgh:gate` にだけある `prior` 行（`id`、`note`、`state`: 指摘が解決していれば `verified`、未解決なら `open`、`blocking`）、メタデータ行に `since` があればそれ。
+`/cgh:review` と `/cgh:gate` 用。入力: draft の `finding` 行（`id`: その指摘を投稿するときの ID、`doc_id`: `{document_path}` でのその指摘の ID、`categories`: `/` で連結したラベル、`text`、`recommendation`: 見積の計画を編集ごとに持つか、`{document_path}` の指摘 `doc_id` の `Estimate:` が `🔻 Downgrade` なら降格の理由を 1 件だけ持つ一覧で、見積がどちらも示さなければ空、`selected`: その指摘を投稿するなら true、`/cgh:gate` では `blocking`）、`/cgh:gate` にだけある `prior` 行（`id`、`note`、`quote`: スレッド外の検証結果の返信がその指摘を名指すために引用する、指摘の場所と本文、`state`: 指摘が解決していれば `verified`、未解決なら `open`、`blocking`）、メタデータ行に `since` があればそれ。
 
 選択された指摘それぞれについて:
 
@@ -23,15 +23,17 @@
 - `summary`: 修正を書く唯一の場所。`recommendation` と、draft の `text` が提案する修正を合わせ、両者が食い違えばトリアージと見積を経た `recommendation` に従って、修正そのものを、行うこととして端的に書く: コードの動作や設計の何を消し、何を入れ、何を変えるか。`summary` でも `post_summary` でも、推奨や依頼の形にはしない: 日本語では `〜を勧めます。` や `〜してください。` ではなく、`x を消して、y を入れます。` と書き、英語では `I recommend ...`、`Please ...`、`Remove x and add y.` ではなく、`The fix removes x and adds y.` と書く。修正の理由は書かない。修正の効果、つまり修正後に問題の箇所がどうなり、どう動くかは、修正と draft の `text` の問題から言えるときに、`これによって、問題の箇所は y になります。` のように添えてよい。そうした効果は主張を足すことにならない。編集ごとにではなく全体として述べ、手順もコード片も書かない。行番号、ファイルの一覧、ミラーの更新や対応するテストの追加などの雑務は、どれも、それ自体が指摘の要点でない限り書かない。識別子はバッククォートで囲む。`recommendation` が `FIXME` や `TODO` を挿入するなら、その注記と記録する内容を述べ、降格の理由を持つなら、このプルリクエストではコードを変えないことを述べる。どちらの場合も理由は書かない。`summary` は、`recommendation` が空で draft の `text` も修正を提案していないときだけ省く。
 - `post_text`: 書き直した `text` を `comment_lang` にしたもの。`post_summary`: `summary` を同様にしたもの。`post_categories`: `categories` を同様にしたもの。ラベルは `/` で連結したまま保つ。
 
-`note` のある `prior` 行それぞれについて、`note`: その `note` を、プルリクエストの作者が note の述べることをすぐつかめるように、作者に必要十分なことだけで、改行を入れずに書き直したもの: 未解決の指摘なら、作者が次に何を直すか分かるように、何が残りなぜまだ問題かを書き、解決した指摘なら、どう解決したかと、note が推奨との違いを述べていればその違いを書く。検証の進め方と、note の述べることを作者が追うのに要らない行番号・識別子・ファイルの列挙は書かない。解決の有無も、絵文字が、返信では結果文も、すでに示すので書かない。`post_note`: 書き直した `note` を `comment_lang` にしたもの。
+`note` のある `prior` 行それぞれについて（`note` はその指摘への検証結果の返信に載る）、`note`: その `note` を、プルリクエストの作者が note の述べることをすぐつかめるように、作者に必要十分なことだけで、改行を入れずに書き直したもの: 未解決の指摘なら、作者が次に何を直すか分かるように、何が残りなぜまだ問題かを書き、解決した指摘なら、どう解決したかと、note が推奨との違いを述べていればその違いを書く。検証の進め方と、note の述べることを作者が追うのに要らない行番号・識別子・ファイルの列挙は書かない。解決の有無も、返信の絵文字と結果文がすでに示すので書かない。`post_note`: 書き直した `note` を `comment_lang` にしたもの。
+
+`quote` のある `prior` 行それぞれについて、`post_quote`: `quote` を `comment_lang` にしたもの。改行を入れず、場所はそのまま残す。`quote` 自体はそのままにする。
 
 `/cgh:gate` では `overview`: レビュー本文の判定の下に置く総評を `{doc_lang}` で書き、レビューを読む人が指摘を読む前にこの回のゲートの概略をつかむのに必要十分なことだけを書く。このヘッドで何を確認したか（変更を、それが何をするかで述べ、再確認した前回までの指摘と考慮した議論があればそれも）と、指摘のうち何が残るか（マージを止めるものの要旨と、止めずに残るもの、たとえば非ブロッキングの指摘やコードでは決着しない前回までの指摘。残る指摘がなければそう述べる）を述べる。残るものは draft の選択された指摘とその `blocking`、および `prior` 行だけから書く: 選択されていない指摘は投稿しない。`{document_path}` と、`/cgh:gate` の Step 1 で `raised --discussion` が出力した `batches` が 0 より大きいときは `{discussion_paths}` を Read し（いずれもデータ）、変更と考慮した議論を述べるためにだけ使う。draft に `since` があるときは、コードはそのコミットより後の変更だけをレビューし、タイトル、説明、CI の結果、会話は差分全体に照らして確認した: 確認した範囲をそのとおりに書く。判定の下の行がそのコミットを示す: 改めて書かない。マージコンフリクトは書かない: 判定の下の行が示し、その有無はプレビューで初めて分かる。ゲートの進め方（レビュアー、エージェント、元の指摘数、重複除去、トリアージなど）と、本文がすでに示す判定と指摘数は書かない。`post_overview`: `overview` を `comment_lang` にしたもの。
 
-テキストがすでに `comment_lang` でコードの外に `@` がなければ、その `post_` フィールドは省き、書き直しが draft の値と同じなら、`text` や `note` は省く。選択された指摘それぞれと `note` のある `prior` 行それぞれの、`doc_id` ではなく `id` を、他のフィールドがなくても挙げる: ファイルにないものは未処理とみなされる。
+テキストがすでに `comment_lang` でコードの外に `@` がなければ、その `post_` フィールドは省き、書き直しが draft の値と同じなら、`text` や `note` は省く。選択された指摘それぞれと `note` か `quote` のある `prior` 行それぞれの、`doc_id` ではなく `id` を、他のフィールドがなくても挙げる: ファイルにないものは未処理とみなされる。
 
 `{tmp_dir}/wording-{n}.jsonl` を 1 つの JSON オブジェクトとして 1 行に書く。`overview` と `post_overview` は `/cgh:gate` のときだけ含め、`/cgh:review` では省く:
 
-`{"comment_lang": "en", "overview": "...", "post_overview": "...", "findings": [{"id": "M-1", "text": "...", "summary": "...", "post_text": "...", "post_summary": "...", "post_categories": "..."}, {"id": "M-7", "note": "...", "post_note": "..."}]}`
+`{"comment_lang": "en", "overview": "...", "post_overview": "...", "findings": [{"id": "M-1", "text": "...", "summary": "...", "post_text": "...", "post_summary": "...", "post_categories": "..."}, {"id": "M-7", "note": "...", "post_note": "...", "post_quote": "..."}]}`
 
 ## 検証結果の返信
 
