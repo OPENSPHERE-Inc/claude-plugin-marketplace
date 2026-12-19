@@ -100,7 +100,16 @@ marketplace and exercise the scenarios below.
   - The branches `{branch}`, `{branch}-g1`, and `{branch}-tp/*` exist.
   - The run directory exists with `state.jsonl`, `loop-summary.md`, and each result file.
   - `{branch}` points at the same commit as `{branch}-g1`.
-- `/cdev:loop` once more with the same options and task, adding `--cleanup`.
+  - In `state.jsonl`, `limits.max_sendbacks` and the generation's `sendback_limit` are 0.
+- `/cdev:loop --max-generations 1` on a small task, without `--max-sendbacks`.
+  Check that, in `state.jsonl`:
+  - `limits.max_sendbacks` is null.
+  - The generation's `changed_lines` is the sum of the insertions and deletions that
+    `git diff --shortstat {start_commit} {branch}-tp/g1c1-coding-done` prints.
+  - Its `sendback_limit` is `min(9, 2 + floor(changed_lines / 500))`, and its `sendbacks` does
+    not exceed it.
+- `/cdev:loop` once more with the options and task of the first `/cdev:loop` run, adding
+  `--cleanup`.
   Check that:
   - `{branch}` has the tree of `{branch}-g1`.
   - `{branch}` descends from `start_commit` in `state.jsonl`, and

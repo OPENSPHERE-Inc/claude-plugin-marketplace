@@ -27,7 +27,7 @@ allowed-tools: Skill, Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(mkdir:*),
 ## オプション
 
 - `--branch {name}`（デフォルト `cdev-loop-{timestamp}`）— 成果物ブランチの名前。作業ブランチとターニングポイントの名前の接頭辞を兼ねる（§ 名前とパス）。
-- `--max-sendbacks N`（デフォルト 2、範囲 0–5）— 世代あたりの差し戻し回数の上限。
+- `--max-sendbacks N`（デフォルト: 世代ごとに § 差し戻しの上限 で決める。範囲 0–9）— 世代あたりの差し戻し回数の上限。
 - `--max-generations N`（デフォルト 3、範囲 1–5）— 世代数の上限。
 - `--pursuit`（デフォルト OFF）— 残存問題のない世代でも、明確に上回るアプローチを示せる場合はポストモーテムが redo とすることを許す。
 - `--cleanup`（デフォルト OFF）— 通常終了で、採用世代の変更を開始コミットから積み直したコミット列の先頭に、成果物ブランチを作る（§ 積み直し）。
@@ -75,12 +75,13 @@ Skill ツールで、各ステップが挙げる引数を付けて起動する�
 ```json
 {"task": "<タスク>", "timestamp": "...", "repo_root": "<abs>", "loop_dir": "<abs>",
  "skill_dir": "<abs>", "start_commit": "<S>", "branch": "<loop_branch>", "doc_lang": "<チャットの言語>",
- "limits": {"max_sendbacks": 2, "max_generations": 3, "pursuit": false, "cleanup": false,
+ "limits": {"max_sendbacks": null, "max_generations": 3, "pursuit": false, "cleanup": false,
             "strict_docs": false},
  "coding_args": "<パススルーのオプション、または空文字列>", "rounds_args": "<同上>",
  "position": {"generation": 1, "cycle": 2, "step": "review"},
  "generations": [
-   {"generation": 1, "work_branch": "...-g1", "sendbacks": 1, "unresolved_divergence": false,
+   {"generation": 1, "work_branch": "...-g1", "changed_lines": 812, "sendback_limit": 3,
+    "sendbacks": 1, "unresolved_divergence": false,
     "cycles": [
       {"cycle": 1, "handoff": null, "review_base": "...-tp/g1c1-coding-start",
        "coding": {"started": true, "skill_dir": "<abs>", "result_path": "...",
@@ -101,6 +102,8 @@ Skill ツールで、各ステップが挙げる引数を付けて起動する�
 
 - トップレベルの `skill_dir`: このスキルのベースディレクトリ。このスキルの起動時に Skill ツールが示したもの。
 - `position.step`: `init`、`coding`、`review`、`sendback`、`postmortem`、`finish` のいずれか。
+- `limits.max_sendbacks`: `--max-sendbacks` の値。指定がなければ null。
+- `changed_lines` / `sendback_limit`: § 差し戻しの上限 が書く。それまでは null。
 - `coding` / `review`: `started` と `skill_dir` は起動時に、ほかのフィールドは結果ファイルから書く。
 - `review_base`: そのサイクルの `/creview:rounds` が `--base` に取る TP の名前。差し戻しの新しいサイクルでは、ステップ 4 の手順 2 が書くまで null。
 - `turning_points[].kind`: TP-A は `coding-start`、TP-B は `coding-done`、TP-R は `review-base`。
@@ -125,6 +128,10 @@ Skill ツールで、各ステップが挙げる引数を付けて起動する�
   - それ以外では、内側スキルはこのセッションでまだ実行中である: 起動し直さず、そのリーダーとして続ける。その指示がコンテキストにない場合は `{skill_dir}/SKILL.md` を Read する。
 - `position.step` が `sendback` なら、ステップ 4 の手順 1 は済んでいる: 手順 2 から続ける。そのサイクルの `review_base` が null でなければ、手順 3 から続ける。
 - その世代の `postmortem` に判定が記録されていれば、その判定でステップ 5 の手順 5 から続ける。申し送りの書き込みと、判定が記録されていないポストモーテムの起動は、出力を上書きするだけである: やり直す。
+
+## 差し戻しの上限
+
+各世代の差し戻しの上限は、その世代の最初のサイクルの TP-B を記録した時点（ステップ 2 の手順 5）で決まる。L を、`git diff --shortstat {S} {TP-B}` が出力する挿入行数と削除行数の和とし、何も出力しなければ 0 とする。上限は、`--max-sendbacks` の指定があればその値、なければ `min(9, 2 + floor(L / 500))` とする。L をその世代の `changed_lines` に、上限をその `sendback_limit` に、1 回の書き込みで記録する。
 
 ## 申し送り
 
@@ -206,7 +213,7 @@ Skill ツールで、各ステップが挙げる引数を付けて起動する�
 
 5. 戻ったら `coding-result.jsonl` を Read する。
    - ファイルがない、または有効な JSON でない、`aborted` が null でない、`kept_worktree` が null でない、のいずれかであれば、コーディングフェーズは異常終了している: エラー終了とする（ステップ 6）。
-   - それ以外では、その結果と警告を記録し（§ 状態ファイル）、作業ブランチの先頭に TP-B を作成して記録し、ステップ 3 へ進む。QA や解釈テストが未通過でも進む。
+   - それ以外では、その結果と警告を記録し（§ 状態ファイル）、作業ブランチの先頭に TP-B を作成して記録する。c = 1 の場合は、その世代の差し戻しの上限を決める（§ 差し戻しの上限）。ステップ 3 へ進む。QA や解釈テストが未通過でも進む。
 
 ## ステップ 3 — レビューフェーズ
 
@@ -222,7 +229,7 @@ Skill ツールで、各ステップが挙げる引数を付けて起動する�
    - ファイルがない、または読めない、`error` が null でない、`kept_worktree` が null でない、`end_reason` が `converged`、`max-rounds`、`divergence` のいずれでもない: エラー終了とする（ステップ 6）。
    - `converged` または `max-rounds`: ステップ 5 へ進む。
    - `divergence` で、`divergence_report_path` が null か、ファイルを指していない: 警告を記録し、その世代の `unresolved_divergence` を true にしてステップ 5 へ進む。
-   - `divergence` で、その世代の `sendbacks` が `--max-sendbacks` 未満: ステップ 4 へ進む。
+   - `divergence` で、その世代の `sendbacks` がその `sendback_limit` 未満: ステップ 4 へ進む。
    - それ以外の `divergence`: `unresolved_divergence` を true にしてステップ 5 へ進む。
 
 ## ステップ 4 — 差し戻し
@@ -271,7 +278,7 @@ Skill ツールで、各ステップが挙げる引数を付けて起動する�
 3. 通常終了では、成果物のコミットに成果物ブランチ `{loop_branch}` を作成する。失敗した場合も通常終了のままとする: そのエラーを `end`（`output_branch` は null）と `warnings` に記録し、成果物の在りかを報告する: 積み直していなければ、採用世代の作業ブランチが同じコミットを持つこと。積み直していれば、C の SHA と、それが作業ブランチと同じツリーで異なる履歴を持つこと。エラー終了では成果物ブランチを作成しない。
 4. `end` を記録し、`{loop_dir}/loop-summary.md` を `{doc_lang}` で、`${CLAUDE_PLUGIN_ROOT}/rules/document.md` に従って書く。内容は次のとおり:
    - 各世代と各サイクルの終了理由。エラー終了では、止まったステップとエラー。
-   - 差し戻し、各ポストモーテムの判定（`summary_line`、redo では `basis`）、採用世代。
+   - 差し戻しと各世代の `sendback_limit` および `changed_lines`、各ポストモーテムの判定（`summary_line`、redo では `basis`）、採用世代。
    - `--cleanup` での通常終了では、積み直しの結果（コミット数と各件名、またはスキップかフォールバックの理由）、元の履歴が採用世代の作業ブランチに残ること、中間コミットのビルドとテストは検証していないこと。件名は `build` の出力から、それがコンテキストにない場合は S から `cleanup.commit` までのコミットの `git log` から得る。
    - TP の一覧と、それらをまとめて削除するためにユーザーが実行するコマンド: `git for-each-ref --format='%(refname:short)' 'refs/heads/{loop_branch}-tp/' | xargs git branch -D`。
    - 警告と、残ったワークツリー。

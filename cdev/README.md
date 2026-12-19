@@ -480,15 +480,20 @@ bounded, so the run always ends. It never pushes or opens a pull request.
   - From the second generation on, the handoff also carries over the policy of the
     post-mortem's handoff that started the generation, and what that handoff says to avoid.
     These prevail over the investigation report's fix proposals: a source that cannot be
-    removed without departing from them stays, and after at most `--max-sendbacks`
-    send-backs, it goes to the generation's post-mortem.
+    removed without departing from them stays, and once the send-back limit is reached, it goes
+    to the generation's post-mortem.
   - By default, the new work goes on top of the branch's tip, keeping the earlier review
     fixes, most of which have nothing to do with the divergence.
   - The design may instead restore files to the content of a turning point of the same
     generation, which the design review checks. The restored content is committed on top of
     the branch; history is never rewritten.
-  - `--max-sendbacks` limits the send-backs per generation. A divergence past the limit goes
-    to the post-mortem as unresolved.
+  - The send-backs per generation are limited. A divergence past the limit goes to the
+    post-mortem as unresolved.
+    - With `--max-sendbacks N`, the limit is N.
+    - Otherwise the loop sets each generation's limit from L, the lines its first
+      `/cdev:coding` changed from the starting commit, insertions and deletions together:
+      `min(9, 2 + floor(L / 500))`. The limit is 2 below 500 lines, grows by one for each
+      further 500 lines, and reaches 9 at 3,500 lines.
 - **Post-mortem**: once a generation's review has converged, reached its maximum rounds, or
   diverged past the send-back limit, a post-mortem sub-agent reads the generation's design
   documents, review documents, final reports, and divergence reports, and returns `finish` or
@@ -540,7 +545,8 @@ bounded, so the run always ends. It never pushes or opens a pull request.
 
 - `--branch {name}` (default `cdev-loop-{timestamp}`) — the output branch's name, also the
   prefix of the work branches and turning points.
-- `--max-sendbacks N` (default 2, 0 to 5) — max send-backs per generation.
+- `--max-sendbacks N` (0 to 9) — max send-backs per generation. Without it, the loop sets
+  each generation's limit from the size of its first coding, from 2 to 9, as described above.
 - `--max-generations N` (default 3, 1 to 5) — max generations; 1 means no grand reset.
 - `--pursuit` (default off) — widen the post-mortem's `redo` condition as described above.
 - `--cleanup` (default off) — on a normal end, create the output branch at the tip of a restack
@@ -631,9 +637,10 @@ In the names below, `{branch}` is the `--branch` value, `g` the generation, and 
   send-backs, and the result of `--cleanup`. The loop updates it at every step and reads it
   back to recover its position after the session's context is compacted. It does not resume a
   run in another session.
-- `loop-summary.md`, written at the end, lists each cycle's end reasons, the send-backs, the
-  post-mortem verdicts and the adopted generation, the turning points and how to delete them,
-  the warnings, and any worktree left behind. The warnings include, for example, those of QA,
+- `loop-summary.md`, written at the end, lists each cycle's end reasons, the send-backs with
+  each generation's send-back limit and the lines it was set from, the post-mortem verdicts and
+  the adopted generation, the turning points and how to delete them, the warnings, and any
+  worktree left behind. The warnings include, for example, those of QA,
   the build, and the interpretation test, the departures of the code from the design or task
   that `/cdev:coding`'s writers report, and a failure to create the output branch.
   - With `--cleanup`, it also lists the restack's commits and their subjects, or why nothing
@@ -679,12 +686,15 @@ Two failures at the end do not stop the run; it still ends normally, with a warn
   submodules nor untracked files that `.gitignore` does not cover. Git refuses to remove such a
   worktree, the inner skill keeps it, and the loop stops after that phase, typically the first
   coding phase.
-- A run makes at most `(1 + max_sendbacks) × max_generations` cycles, 9 with the defaults.
-  Each cycle runs `/cdev:coding` from team formation to QA and up to `--max-rounds` review
-  rounds. `--pursuit` tends to run up to the generation limit. For the caps on sub-agents
+- A generation makes at most one cycle more than its send-back limit, and a run at most
+  `--max-generations` generations. With the defaults, a run makes up to 9 cycles when every
+  generation's first coding changes fewer than 500 lines, and 30 at the most. Each cycle runs
+  `/cdev:coding` from team formation to QA and up to `--max-rounds` review rounds.
+  `--pursuit` tends to run up to the generation limit. For the caps on sub-agents
   launched in a session and running at once, see the [creview README](../creview/README.md).
 - A run makes two turning points per cycle and at most one more per send-back, up to
-  `(2 + 3 × max_sendbacks) × max_generations`, 24 with the defaults.
+  `2 + 3 × limit` per generation for a send-back limit `limit`. With the defaults, that is up
+  to 24 when every generation's first coding changes fewer than 500 lines, and 87 at the most.
 - `--cleanup` adds one or two launches of the planner sub-agent at the end.
 - The main working tree's sources are never changed. Its uncommitted changes are not part of
   the starting commit and are left out of the run; the loop says so at the start.
