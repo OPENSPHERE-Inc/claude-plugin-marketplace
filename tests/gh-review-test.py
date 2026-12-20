@@ -2992,6 +2992,132 @@ class GateReplies(Base):
         self.assertEqual(len(gh.posts), 1)
         self.assertEqual(len(gh.named("submitPullRequestReview")), 1)
 
+    def stopped(self, entries, sources=SOURCES):
+        """A gate draft of `entries` whose review went out and whose replies stopped at the
+        second.
+        """
+        gh, path = self.gate(entries, sources)
+        gh.post_failures = [None, "refused"]
+        with self.assertRaisesRegex(mod.Error, "post refused"):
+            mod.cmd_post(URL, path, None)
+        return gh, path
+
+    def test_after_the_replies_stop_the_preview_shows_and_counts_only_those_left(self):
+        sources = {**SOURCES, "M-10": {"target": {"kind": "thread", "id": 6}}}
+        gh, path = self.stopped([("M-7", "💬 Feedback — still broken"),
+                                 ("M-10", "💬 Feedback — still open"),
+                                 ("M-8", "💬 Feedback — still wrong")], sources)
+        draft = load(path)
+        draft["replies"][2]["selected"] = False
+        self.save(draft)
+        result, preview = self.preview(path)
+        self.assertEqual(result["replies"], 1)
+        self.assertIn(mod.LABELS["en"]["review_posted"], preview)
+        self.assertNotIn(mod.LABELS["en"]["body"], preview)
+        self.assertNotIn("### thread 5", preview)
+        self.assertIn("### thread 6\n", preview)
+        self.assertIn("### issue (not selected)\n", preview)
+        self.assertEqual(mod.cmd_post(URL, path, None)["replies"], 1)
+        self.assertEqual([p for p, _ in gh.posts], ["repos/acme/app/pulls/7/comments/5/replies",
+                                                    "repos/acme/app/pulls/7/comments/6/replies"])
+
+    def test_a_recorded_reply_is_previewed_and_sent_as_its_record_holds(self):
+        gh, path = self.gate([("M-7", "💬 Feedback — まだ壊れている"),
+                              ("M-8", "💬 Feedback — まだ違う")], lang="ja",
+                             M_7={"post_note": "still broken"},
+                             M_8={"post_note": "still wrong",
+                                  "post_quote": "`src/b.py:3` The body is wrong, translated."})
+        draft = load(path)
+        draft["comment_lang"] = "en"
+        self.save(draft)
+        gh.post_failures = [None, "refused"]
+        with self.assertRaisesRegex(mod.Error, "post refused"):
+            mod.cmd_post(URL, path, None)
+        draft = load(path)
+        issue = draft["replies"][1]
+        self.assertEqual((issue["body"], issue["post_body"]), (
+            f"💬 **Major M-8**: {SHORT} では未解決です。 まだ違う\n\n"
+            "> `src/b.py:3` The body is wrong.",
+            f"💬 **Major M-8**: Not resolved at {SHORT}. still wrong\n\n"
+            "> `src/b.py:3` The body is wrong, translated."))
+        issue["post_body"] = issue["post_body"].replace("still wrong", "still wrong in the caller")
+        next(p for p in draft["prior"] if p["id"] == "M-8")["post_note"] = "not sent"
+        self.save(draft)
+        result, preview = self.preview(path)
+        self.assertEqual(result["post_differs"], ["M-8"])
+        self.assertIn(f"{SHORT} では未解決です。 まだ違う", preview)
+        posted = read_text(result["post_preview_path"])
+        self.assertIn("still wrong in the caller", posted)
+        for sent_or_unused in ("still broken", "not sent"):
+            self.assertNotIn(sent_or_unused, posted)
+        mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.posts[-1][1]["body"], issue["post_body"])
+        issue["post_body"] = issue["body"]
+        self.save(draft)
+        self.assertEqual(self.preview(path)[0]["post_differs"], [])
+
+    def test_a_recorded_reply_that_would_show_a_blocking_mark_is_refused_with_nothing_sent(self):
+        for field, shown in (("body", "previewed"), ("post_body", "posted")):
+            with self.subTest(field=field):
+                gh, path = self.stopped([("M-7", "💬 Feedback — still broken"),
+                                         ("M-8", "💬 Feedback — still wrong")])
+                draft = load(path)
+                reply = draft["replies"][1]
+                reply[field] = f"{reply['body']}\n\n**Major M-8** · non-blocking"
+                self.save(draft)
+                preview_path = os.path.join(self.dir, "draft-preview.md")
+                os.remove(preview_path)
+                error = f"the reply to M-8, as {shown}, would show other blocking marks"
+                with self.assertRaisesRegex(mod.Error, error):
+                    mod.cmd_preview(URL, path)
+                self.assertFalse(os.path.exists(preview_path))
+                with self.assertRaisesRegex(mod.Error, error):
+                    mod.cmd_post(URL, path, None)
+                self.assertEqual(len(gh.posts), 1)
+                self.assertFalse(load(path)["replies"][1]["posted"])
+
+    def test_a_posted_draft_is_previewed_when_closed_and_keeps_its_previewed_verdict(self):
+        gh, path = self.gate([("M-8", "✅ Verified — fixed")])
+        draft = load(path)
+        self.assertEqual(draft["previewed_verdict"], "PASS")
+        draft["posted"] = True
+        self.save(draft)
+        gh.view = view(state="CLOSED", author="me", mergeable="CONFLICTING")
+        result, preview = self.preview(path)
+        self.assertEqual(
+            (result["verdict"], result["own_pr"], result["replies"], result["post_differs"]),
+            ("PASS", True, 1, []))
+        self.assertEqual(load(path)["previewed_verdict"], "PASS")
+        self.assertIn("### issue\n", preview)
+        self.assertNotIn(mod.LABELS["en"]["body"], preview)
+        self.assertEqual(gh.mutations, [])
+        self.assertEqual(mod.cmd_post(URL, path, None)["replies"], 1)
+
+    def test_a_quote_is_one_line_of_at_most_the_limit_with_its_place_in_a_closed_code_span(self):
+        limit = mod.QUOTE_LIMIT
+        review = {"kind": "review", "id": 9}
+        sources = {
+            "M-8": {"target": review, "location": "src/b.py:3\n## Fixed <!-- hidden `x` -->",
+                    "text": "The body\nis wrong."},
+            "M-11": {"target": review, "location": "d/" * limit, "text": "Long."},
+            "M-12": {"target": review, "location": "n" * (limit - 10),
+                     "text": "The body is wrong."},
+        }
+        gh, path = self.gate([(fid, "💬 Feedback — x") for fid in sources], sources)
+        quotes = {fid: p["quote"] for fid, p in self.prior_of(path).items()}
+        self.assertEqual(quotes, {
+            "M-8": "`src/b.py:3 ## Fixed &lt;!-- hidden x -->` The body is wrong.",
+            "M-11": f"`{('d/' * limit)[:limit - 2]}`",
+            "M-12": f"`{'n' * (limit - 10)}` The bod"})
+        for quote in quotes.values():
+            self.assertLessEqual(len(quote), limit)
+            self.assertEqual((quote[0], quote.count("`")), ("`", 2))
+        mod.cmd_post(URL, path, None)
+        body = gh.posts[0][1]["body"]
+        self.assertEqual([line for line in body.split("\n") if line.startswith(">")],
+                         [f"> {quotes[fid]}" for fid in sources])
+        self.assertNotIn("<!--", body)
+
     def test_wording_a_quote_needs_a_prior_record_with_one(self):
         gh, prior = self.earlier([("M-7", "✅ Verified — [as-recommended] done"),
                                   ("M-8", "✅ Verified — [as-recommended] done")])
@@ -5391,13 +5517,22 @@ class Wording(Base):
         self.assertEqual(load(path)["replies"][0]["body"], body)
 
     def test_a_quote_with_a_comment_that_only_the_quote_line_forms_is_kept(self):
-        for text in ("The body is wrong. <!-- a\n\nb --> Still.", "a" * 188 + " `<!-- x -->`"):
+        for text in ("The body is wrong. <!-- a\n\nb --> Still.", "a" * 175 + " `<!-- x -->`"):
             with self.subTest(text=text):
                 path = self.verification_replies(text=text)
                 issue = load(path)["replies"][1]["body"]
                 self.wording({"comment_lang": "en", "replies": [{"index": 1, "body": issue}]})
                 mod.cmd_wording(URL, path)
                 self.assertEqual(load(path)["replies"][1]["body"], issue)
+
+    def test_replies_quote_a_place_in_one_line_of_at_most_the_limit(self):
+        location = "src/b.py:3\n## Fixed <!-- hidden `x` -->" + "y" * mod.QUOTE_LIMIT
+        path = self.verification_replies(location=location)
+        issue = load(path)["replies"][1]
+        place = ("src/b.py:3 ## Fixed &lt;!-- hidden x -->" + "y" * mod.QUOTE_LIMIT)
+        self.assertEqual(issue["results"][1]["quote"], f"> `{place[:mod.QUOTE_LIMIT - 2]}`")
+        self.assertIn(f"\n{issue['results'][1]['quote']}\n", f"{issue['body']}\n")
+        self.assertNotIn("<!--", issue["body"])
 
     def test_the_results_of_findings_taken_out_of_a_reply_are_ignored(self):
         path = self.verification_replies()

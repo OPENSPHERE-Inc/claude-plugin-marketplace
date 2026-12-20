@@ -201,7 +201,8 @@ commit record.
 replies: writes <tmp_dir>/replies.jsonl, a replies file, from the verification in <document> and
 the targets in <tmp_dir>/prior.jsonl, and <tmp_dir>/pr-body.jsonl. A finding verified earlier gets
 a reply only when the verification no longer holds; otherwise it is printed in unchanged. A reply
-outside threads quotes each finding. Each reply records commit, the short SHA its result sentences
+outside threads quotes each finding by its place and text, in one line of at most 200 characters
+with the place in a code span. Each reply records commit, the short SHA its result sentences
 name, and results, what it wrote of each finding in order: id, head, the emoji and heading such as
 ✅ **Major M-1**, result, the result sentence, and quote, the quote line, null in a thread.
 
@@ -222,8 +223,14 @@ post would send with a mention names its target in a Mentions line.
 For a gate draft, it first waits for GitHub to compute whether the pull request merges, and
 records the verdict it shows as previewed_verdict. The review body lists each earlier finding with
 its state and whether it blocks, linked to its comment while it stays open. The verification
-replies post would send follow under Replies, the count printed in replies, and post_differs also
-holds an earlier finding whose reply goes out in other wording.
+replies post would send follow under Replies, the count of those selected printed in replies, and
+post_differs also holds an earlier finding whose reply goes out in other wording. Once post has
+recorded reply records, the replies shown, counted, checked for blocking marks, and named in
+post_differs are those of the reply records not sent yet, with their selection and wording. A gate
+draft whose review counts as posted is previewed even when the pull request is closed, as only
+those replies, with previewed_verdict kept: it prints that verdict as verdict, own_pr,
+comment_lang, and replies, post_differs holds only replies, and it is refused, with nothing
+written, when a reply still to go out would show a blocking mark.
 
 post: sends it. A review needs its wording and its head unchanged, is sent as one pending
 review, and cannot be sent twice. Before anything goes out, it is refused as preview refuses a
@@ -250,12 +257,14 @@ waived, that the verification gave a result for, and that prior.jsonl names a co
 thread, or else in one issue comment that quotes each finding, with no mention. Before anything
 goes out, it is refused when a reply's comment is not on the pull request or its body is past the
 limit. The draft records the review's URL as review_url, and then the replies as reply records,
-marked as a replies file's are. When the review went out and a reply did not, it exits 1 naming
-the review. A rerun of a posted draft with replies still to send sends only those, to an open or
-closed pull request; when a failed call left the review's state unknown, it reads that state first
-and sends nothing unless the review went out, deleting one still pending. A rerun that finds the
-review of an earlier run went out sends the replies too. Either prints review_url, replies,
-reply_urls, and resumed; with no reply left, it is refused.
+marked as a replies file's are, each with body in the preview's wording and, when it differs,
+post_body in the wording that goes out. When the review went out and a reply did not, it exits 1
+naming the review. A rerun of a posted draft with replies still to send sends only those, to an
+open or closed pull request; when a failed call left the review's state unknown, it reads that
+state first and sends nothing unless the review went out, deleting one still pending. A rerun that
+finds the review of an earlier run went out sends the replies too. Either refuses, with nothing
+sent, when a reply still to go out would show a blocking mark, previewed or posted, and prints
+review_url, replies, reply_urls, and resumed; with no reply left, it is refused.
 
 post then reads back what it sent: a reply's body, author, and thread, or a review's state, body,
 and number of comments. A difference, or a failure to read, exits 1 and names the URL, with what
@@ -465,6 +474,7 @@ LABELS = {
         "file": "File-level comments",
         "excluded": "Not posted",
         "replies": "Replies",
+        "review_posted": "The review counts as posted: post sends only the replies left below.",
         "not_triaged": "not triaged",
         "comment_lang": "Comments go out in",
         "withdrawn": "Judged withdrawn from comments, code not checked",
@@ -495,6 +505,7 @@ LABELS = {
         "file": "ファイルレベルコメント",
         "excluded": "投稿しない指摘",
         "replies": "返信",
+        "review_posted": "レビューは投稿済みとして扱います。post は以下に残る返信だけを送ります。",
         "not_triaged": "未トリアージ",
         "comment_lang": "投稿する言語",
         "withdrawn": "コメントから取り下げと判定された指摘（コードは未確認）",
@@ -1950,11 +1961,8 @@ def preview_review(draft, view, post):
                 block = finding_block(comment_view(f, post), lang, place == "file")
                 lines += [f"`{f['location']}`", "", block, ""]
     gate = draft["kind"] == "gate"
-    replies = gate_replies(draft, post) if gate else []
-    if replies:
-        lines += [f"## {labels['replies']}", ""]
-        for entry in replies:
-            lines += reply_lines(entry, post, "###")
+    replies = draft_replies(draft, post) if gate else []
+    lines += replies_section(replies, post, labels)
     excluded = [f for f in draft["findings"] if not f["selected"]]
     if excluded and not post:
         lines += [f"## {labels['excluded']}", ""]
@@ -1968,8 +1976,42 @@ def preview_review(draft, view, post):
     return "\n".join(lines) + "\n", {
         "event": plan["event"], "verdict": plan["verdict"], "own_pr": plan["own_pr"],
         "selected": len(plan["selected"]), "comment_lang": draft.get("comment_lang"),
-        "wording_missing": wording_missing(draft), **({"replies": len(replies)} if gate else {}),
+        "wording_missing": wording_missing(draft),
+        **({"replies": selected_count(replies)} if gate else {}),
     }
+
+
+def preview_posted(draft, view, post):
+    """The preview of a gate draft whose review went out: the verification replies it has yet to
+    send, with the verdict previewed before the review went out.
+    """
+    lang = draft.get("comment_lang", draft["lang"]) if post else draft["lang"]
+    labels = labels_for(lang)
+    replies = draft_replies(draft, post)
+    refuse_reply_marks(replies, post)
+    lines = [labels["review_posted"], ""]
+    if draft.get("comment_lang"):
+        lines += [f"**{labels['comment_lang']}:** {draft['comment_lang']}", ""]
+    lines += replies_section(replies, post, labels)
+    return "\n".join(lines) + "\n", {
+        "verdict": draft.get("previewed_verdict"),
+        "own_pr": (view.get("author") or {}).get("login") == view["viewer"],
+        "comment_lang": draft.get("comment_lang"), "replies": selected_count(replies),
+    }
+
+
+def replies_section(replies, post, labels):
+    """The lines that preview a gate draft's verification replies, if any."""
+    if not replies:
+        return []
+    lines = [f"## {labels['replies']}", ""]
+    for entry in replies:
+        lines += reply_lines(entry, post, "###")
+    return lines
+
+
+def selected_count(replies):
+    return sum(1 for entry in replies if entry.get("selected", True))
 
 
 def finding_ids_only(value):
@@ -2062,30 +2104,49 @@ def preview_replies(pr, data, viewer, post):
 
 
 def post_differs(data):
-    """The IDs of what goes out in other wording than the preview's."""
-    if is_draft(data):
-        ids = [f["id"] for f in data["findings"]
-               if f["selected"] and comment_view(f, True) != comment_view(f, False)]
+    """The IDs of what goes out in other wording than the preview's; for a gate draft whose review
+    went out, of its replies only.
+    """
+    if not is_draft(data):
+        return list(dict.fromkeys(replies_differ(data["replies"])))
+    review_left = not (data["kind"] == "gate" and data.get("posted"))
+    ids = [f["id"] for f in data["findings"] if review_left and f["selected"]
+           and comment_view(f, True) != comment_view(f, False)]
+    if data.get("replies_built"):
+        ids += replies_differ(draft_replies(data, True))
+    else:
         ids += [p["id"] for p in replied_prior(data)
                 if any(p.get(f"post_{field}") and p[f"post_{field}"] != p.get(field)
                        for field in ("note", "quote"))]
-        verdict = data.get("previewed_verdict")
-        if verdict and verdict_label(data, verdict, True) != verdict_label(data, verdict):
-            ids.append("verdict_labels")
-        if data.get("post_overview") and data["post_overview"] != data.get("overview"):
-            ids.append("overview")
-        return ids
+    if not review_left:
+        return list(dict.fromkeys(ids))
+    verdict = data.get("previewed_verdict")
+    if verdict and verdict_label(data, verdict, True) != verdict_label(data, verdict):
+        ids.append("verdict_labels")
+    if data.get("post_overview") and data["post_overview"] != data.get("overview"):
+        ids.append("overview")
+    return ids
+
+
+def replies_differ(replies):
+    """The finding IDs, or the kind and target of one with none, of the replies still to go out
+    in other wording than the preview's.
+    """
     ids = []
-    for entry in data["replies"]:
+    for entry in replies:
         if entry["selected"] and not entry["posted"] and reply_text(entry, True) != entry["body"]:
             ids += entry["finding_ids"] or [f"{entry['kind']} {entry['target_id']}"]
-    return list(dict.fromkeys(ids))
+    return ids
 
 
 def cmd_preview(pr_url, path):
     pr = checked_pr(pr_url)
     data = read_post_file(path)
-    if is_draft(data):
+    if is_draft(data) and data["kind"] == "gate" and data.get("posted"):
+        view = view_pr(pr, require_open=False)
+        text, summary = preview_posted(data, view, False)
+        post_text, _ = preview_posted(data, view, True)
+    elif is_draft(data):
         if not wording_missing(data):
             check_marks(data)
         view = view_for_draft(pr, data)
@@ -2162,8 +2223,17 @@ def check_marks(draft):
         expected = drafted_marks(draft["prior"], labels, True) + drafted_marks(selected, labels)
         refuse_marks(marks_in(review_body(draft, plan, selected, post)), expected,
                      "the review body", post)
-        for entry in gate_replies(draft, post) if draft["kind"] == "gate" else []:
-            refuse_marks(marks_in(entry["body"]), [],
+        if draft["kind"] == "gate":
+            refuse_reply_marks(draft_replies(draft, post), post)
+
+
+def refuse_reply_marks(replies, post):
+    """Refuses a verification reply still to go out that, previewed or posted, would show a
+    blocking mark.
+    """
+    for entry in replies:
+        if entry.get("selected", True) and not entry.get("posted"):
+            refuse_marks(marks_in(shown_reply(entry, post)), [],
                          f"the reply to {', '.join(entry['finding_ids'])}", post)
 
 
@@ -2436,6 +2506,8 @@ def check_replies(pr, replies, viewer):
 def send_gate_replies(pr, path, draft, viewer):
     """Sends the verification replies a posted gate draft records and has not sent."""
     replies = validated_replies(draft)
+    for post in (False, True):
+        refuse_reply_marks(replies, post)
     try:
         check_replies(pr, replies, viewer)
         return send_replies(pr, path, draft, replies, viewer)
@@ -2447,7 +2519,7 @@ def send_gate_replies(pr, path, draft, viewer):
 def resume_replies(pr, path, draft, viewer):
     """Sends the verification replies of a gate draft whose review went out earlier."""
     if not draft.get("replies_built"):
-        record_replies(path, draft, gate_replies(draft, True))
+        record_replies(path, draft, built_replies(draft))
     urls = send_gate_replies(pr, path, draft, viewer)
     return {"review_url": draft.get("review_url"), "replies": len(urls), "reply_urls": urls,
             "resumed": True}
@@ -2486,7 +2558,7 @@ def post_review(pr, path, draft):
     if gate and previewed != plan["verdict"]:
         shown = f"the preview showed {previewed}" if previewed else "no preview was made"
         raise Error(f"{shown}, but the verdict is now {plan['verdict']}; preview it again")
-    replies = gate_replies(draft, True) if gate else []
+    replies = built_replies(draft) if gate else []
     check_replies(pr, replies, view["viewer"])
     try:
         created = graphql(pr, ADD_REVIEW, input={"pullRequestId": view["id"],
@@ -2837,10 +2909,13 @@ def cmd_fixes(pr_url, tmp_dir, document):
 
 
 def finding_quote(finding):
-    """The place and text of a finding, by which a reply outside a thread names it, or ""."""
-    location = (finding.get("location") or "").replace("`", "")
-    parts = [f"`{location}`"] if location and location != "PR" else []
-    text = " ".join((finding.get("text") or "").split())[:QUOTE_LIMIT]
+    """The place and text of a finding, by which a reply outside a thread names it, as one line of
+    at most QUOTE_LIMIT characters, or "".
+    """
+    location = document_location(finding.get("location") or "")
+    parts = [f"`{location[:QUOTE_LIMIT - 2]}`"] if location and location != "PR" else []
+    room = QUOTE_LIMIT - sum(len(part) + 1 for part in parts)
+    text = " ".join((finding.get("text") or "").split())[:room] if room > 0 else ""
     if text:
         parts.append(text)
     return " ".join(parts)
@@ -2908,6 +2983,27 @@ def gate_replies(draft, post):
         result_of(p["id"], p["state"] == "verified", (post and p.get("post_note")) or p["note"],
                   labels, short, p["target"], (post and p.get("post_quote")) or p.get("quote", ""))
         for p in replied_prior(draft)], short)
+
+
+def built_replies(draft):
+    """The reply lines post records for the verification replies of a gate draft: body in the
+    preview's wording and, when it differs, post_body in the wording that goes out.
+    """
+    replies = gate_replies(draft, False)
+    for entry, sent in zip(replies, gate_replies(draft, True)):
+        if sent["body"] != entry["body"]:
+            entry["post_body"] = sent["body"]
+    return replies
+
+
+def draft_replies(draft, post):
+    """The verification replies of a gate draft not sent yet: the reply lines post recorded, once
+    it has, or else those its prior records give, in the preview's wording or in the wording that
+    goes out.
+    """
+    if draft.get("replies_built"):
+        return [entry for entry in validated_replies(draft) if not entry["posted"]]
+    return gate_replies(draft, post)
 
 
 def cmd_replies(pr_url, tmp_dir, document, lang):
