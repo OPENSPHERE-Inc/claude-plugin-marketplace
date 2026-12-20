@@ -208,6 +208,16 @@ current head with `/creview:resolve` and reviews the whole pull request again.
   no reply, and later runs do not report it again.
 - Earlier findings already verified are checked again. One that still holds is left out of the
   review body and gets no reply, and one that no longer holds is reported as not resolved again.
+- A problem an earlier finding records is not raised again as a new finding: verifying that
+  finding covers it. A finding that also raises a problem no earlier finding records is still
+  raised.
+  - The code stage still raises a problem in the code that an earlier finding records only as a
+    claim of the title or description or an open item in the description, since editing the title
+    or description settles that finding. With `--strict-docs`, it raises such a problem in
+    documentation text as well.
+  - The pull request stage still raises a declined comment as an unsettled discussion when an
+    earlier finding records its problem, unless an earlier finding already reports that
+    discussion.
 
 Each finding is verified against the code and the title and description together, since a problem
 can lie in either or in a mismatch between them. A claim the code contradicts is resolved once the

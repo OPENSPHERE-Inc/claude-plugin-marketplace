@@ -141,6 +141,8 @@ scratch repository: they post to GitHub under your account.
   - The new review body lists each earlier finding with only its ID, whether it blocks, and its
     state, and the link on the line of the finding on the description opens the review that
     raised it.
+  - The second run posts no new finding on the bug left unfixed or on the description's claim.
+    In the review document it reports, a finding that restates either is triaged 🚫 Won't Fix.
   - Running `/cgh:gate` once more with no change reads that state back:
     - The finding on the fixed bug is in `unchanged`, and the waived finding is not checked.
     - The finding on the description keeps the blocking judgment set at the second run's
