@@ -2919,6 +2919,18 @@ class GateReplies(Base):
         self.assertEqual((saved["posted"], saved["review_url"]),
                          (True, f"{URL}#pullrequestreview-1"))
 
+    def test_a_review_an_earlier_run_sent_is_followed_by_its_replies_even_when_closed(self):
+        gh, path = self.gate([("M-7", "💬 Feedback — still broken")])
+        draft = load(path)
+        draft["review_id"] = "R_1"
+        self.save(draft)
+        gh.review_state = "CHANGES_REQUESTED"
+        gh.view = view(state="CLOSED")
+        result = mod.cmd_post(URL, path, None)
+        self.assertEqual((result["resumed"], result["replies"]), (True, 1))
+        self.assertEqual(gh.named("addPullRequestReview"), [])
+        self.assertEqual([r["posted"] for r in load(path)["replies"]], [True])
+
     def unknown_review(self, went_out):
         """A gate draft whose post failed with the state of its review unknown."""
         gh, path = self.gate([("M-7", "💬 Feedback — still broken")])

@@ -2461,12 +2461,12 @@ def post_review(pr, path, draft):
             settle_posted_review(pr, path, draft)
             return resume_replies(pr, path, draft, view_pr(pr, require_open=False)["viewer"])
         raise Error("this review was already posted")
-    view = view_for_draft(pr, draft)
     earlier = settle_earlier_review(pr, path, draft)
     if earlier:
         if replies_left(draft):
-            return resume_replies(pr, path, draft, view["viewer"])
+            return resume_replies(pr, path, draft, view_pr(pr, require_open=False)["viewer"])
         raise Error(f"this review was already posted by an earlier run: {earlier}")
+    view = view_for_draft(pr, draft)
     if view["headRefOid"] != draft["head_sha"]:
         raise Error(f"the pull request moved past the reviewed head {draft['head_sha']} to "
                     f"{view['headRefOid']}; run the skill again")
