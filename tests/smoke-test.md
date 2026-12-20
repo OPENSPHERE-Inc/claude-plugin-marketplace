@@ -147,4 +147,9 @@ scratch repository: they post to GitHub under your account.
     - The finding on the fixed bug is in `unchanged`, and the waived finding is not checked.
     - The finding on the description keeps the blocking judgment set at the second run's
       preview, and `blocking_fallback` is empty.
+- `/cgh:resolve` on a pull request on which `/cgh:review` posted two findings in the review
+  body, such as findings on files the diff does not touch, both fixed and pushed.
+  At its preview, ask to keep back the reply on one of them, then post.
+  Check that the one comment on the pull request that answers them holds the result and the
+  quote of the other finding only.
 
