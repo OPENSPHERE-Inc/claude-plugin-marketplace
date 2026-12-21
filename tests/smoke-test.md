@@ -134,21 +134,22 @@ scratch repository: they post to GitHub under your account.
   Fix one bug, push, and run `/cgh:gate` again. At its preview, waive the finding on the other
   bug, change whether the finding on the description blocks, then post.
   Check that:
-  - The thread of the fixed bug has a reply with its result and the commit checked at.
+  - The thread of the fixed bug has a reply with its result and the commit checked at. It went
+    out with the new review: in `gh api repos/{owner}/{repo}/pulls/{number}/comments`, its
+    `pull_request_review_id` is the number at the end of that review's URL.
   - The thread of the waived finding has no reply.
-  - The finding on the description has a reply in one comment on the pull request, with its
-    result followed by a quote of the finding.
-  - The new review body lists each earlier finding with only its ID, whether it blocks, and its
-    state, and the link on the line of the finding on the description opens the review that
-    raised it.
+  - The new review body lists each earlier finding with its ID, whether it blocks, and its state.
+    Only the line of the finding on the description also says what its verification found, and the
+    link on that line opens the review that raised it.
+  - The second run left no comment on the pull request outside the new review.
   - The second run posts no new finding on the bug left unfixed or on the description's claim.
     In the review document it reports, a finding that restates either is triaged 🚫 Won't Fix.
   - Running `/cgh:gate` once more with no change reads that state back:
     - The finding on the fixed bug is in `unchanged`, and the waived finding is not checked.
     - The finding on the description keeps the blocking judgment set at the second run's
       preview, and `blocking_fallback` is empty.
-- `/cgh:resolve` on a pull request on which `/cgh:review` posted two findings in the review
-  body, such as findings on files the diff does not touch, both fixed and pushed.
+- `/cgh:resolve` on a pull request on which you posted by hand one Comment review with no inline
+  comments, whose body reports two bugs, each with its file and line, both fixed and pushed since.
   At its preview, ask to keep back the reply on one of them, then post.
   Check that the one comment on the pull request that answers them holds the result and the
   quote of the other finding only.
@@ -162,21 +163,6 @@ scratch repository: they post to GitHub under your account.
   Check that:
   - The skill shows the error of `preview` and waits for your instruction, and
     `.claude/tmp/cgh-resolve-*/replies.jsonl` is still there.
-  - After you point the remotes back and tell it to post, the pull request has the verification
-    reply you did not keep back, once, and none in the thread of the other finding.
-- `/cgh:gate` on a pull request with a bug on a changed line and a description that claims a
-  change the diff does not make, posted as BLOCK with one inline finding and one in the review
-  body.
-  Another account must have opened the pull request: on your own, BLOCK goes out as a Comment
-  review, which GitHub does not let you dismiss.
-  Run `/cgh:gate` again with no change and post: one comment on the pull request holds the `💬`
-  result of the finding on the description, followed by a quote of it.
-  Dismiss the first review, not the second (through the REST API with the first review's ID, if
-  the pull request page does not let you pick it), and edit that comment to add, in a paragraph
-  of its own below the quote, a new problem that no finding raises.
-  Run `/cgh:gate` once more and, while it waits at its preview, check that:
-  - `.claude/tmp/cgh-gate-*/raised/discussion-*.md` lists the problem you added, but not the
-    problem the `💬` result answers.
-  - No finding in the preview that starts with `Unsettled discussion:` reports the problem the
-    `💬` result answers. An ordinary new finding may report the description's claim.
-
+  - After you point the remotes back and tell it to post, `preview` succeeds before `post` sends
+    anything, and the pull request then has the verification reply you did not keep back, once,
+    and none in the thread of the other finding.
