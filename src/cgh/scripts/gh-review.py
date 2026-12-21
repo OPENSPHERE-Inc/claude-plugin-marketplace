@@ -53,8 +53,10 @@ creview's compile-pr-comments.py: comments, the finding IDs by key, and used, ev
 extracts.
 
 collect: writes <tmp_dir>/posted/items.jsonl, a single object, and batch-<n>.jsonl, record files.
-Each comment of the authenticated user with visible text, outside pending and dismissed reviews, is
-an item, except that a reply in one of that user's own threads stays a reply of that thread's item.
+Each comment of the authenticated user with visible text, outside pending and dismissed reviews and
+the threads that user started in a dismissed review, is an item, except that a reply in one of
+that user's own threads stays a reply of that thread's item and a reply that a gate review of that
+user holds is no item.
 Which of them hold findings of --kind is judged by whoever reads the batches. An item has key
 (review:<id>, thread:<own id>, or issue_comment:<id>), earlier_ids, the IDs finding-ids.jsonl gives
 its comment or thread, location, text, the replies in its thread, and, when it is in a thread,
@@ -65,10 +67,14 @@ records follow, without replies and thread_root, which follow them one comment a
 item, the key of its item: the thread_root records, of each item that has one, and then the reply
 records, each item's replies in item order, oldest first. Then, when it holds an item with no thread
 or kind is gate, come conversation records, the conversation outside threads, with the key of each
-entry. items.jsonl also records backed: whether the user replied in the item's thread, or wrote a
-review body or an issue comment after it other than the one holding it, and marks, by finding ID,
-whether the user's comments outside dismissed reviews last showed it as blocking, in the form this
-script posts at the start of a line.
+entry. items.jsonl also records backed, backed_ids, and marks. The first two come from the user's
+replies in the item's thread and the review bodies and issue comments the user wrote after the
+item, outside the review holding it, all with visible text and outside dismissed reviews. backed is
+whether any of these is not a verification result, which is the body of a gate review, a comment
+in one, or a comment that opens with a result heading. backed_ids holds the finding IDs that the
+verification results among them show as withdrawn, with ➖. marks is, by finding ID, whether the
+user's comments outside dismissed reviews and those threads last showed it as blocking, in the
+form this script posts at the start of a line.
 
 prior: reads the judgment of each batch from <tmp_dir>/posted/extract-<n>.jsonl, a single object,
 and names any file that is missing or malformed, removing a malformed one: a key must be an item of
@@ -80,7 +86,8 @@ off. A finding judged verified has a Verification line, so that the verification
 again; one with a reason not to change it has a Won't Fix triage. A comment the judgment left out
 holds no finding. A finding keeps the earlier ID the judgment names, its comment's only earlier ID
 when it is that comment's only finding, or else takes the next free number; an ID an earlier finding
-took counts as none. A finding judged withdrawn that is not backed stays open, printed in demoted.
+took counts as none. A finding judged withdrawn stays open, printed in demoted, when its item is not
+backed and backed_ids does not hold its ID.
 Stops when there are findings and the working tree holds what the pull request does not: commits
 past its head, or uncommitted changes at its head. A finding judged withdrawn rests on that judgment
 of the comments alone, with the code unchecked, so it is recorded with its reason: in prior.jsonl's
@@ -123,8 +130,10 @@ categories its heading brackets, which its comment shows, whether it is selected
 (inline: a line of the diff; file: a file of the diff; body: anywhere else).
 Selected by default: a Will Fix finding other than Info, unless Downgrade leaves it at Minor;
 Critical or Major with Downgrade stays a real problem. --prior-doc, which must be at the pull
-request's head too, adds prior records, the verification of earlier gate findings. A finding
-<tmp_dir>/prior.jsonl has as verified earlier is left out when that still holds, and printed in
+request's head too, adds prior records, the verification of earlier gate findings, each with
+checked, whether the verification gave a result, note, its note without a leading tag, empty for a
+finding fixed as recommended, and target, the comment <tmp_dir>/prior.jsonl has the finding raised
+in, or null. A finding prior.jsonl has as verified earlier is left out while that holds, printed in
 unchanged. The findings it has as waived go into the draft's waived records, which the preview
 lists and nothing posts. It also writes <tmp_dir>/pr-body.jsonl, the pull request's title and
 description. Under --kind gate, each finding also has blocking, whether it stops the merge, which
@@ -152,11 +161,12 @@ per reply by its index among the reply records, body (the reply rewritten for pe
 preview's language) and post_body, at least one of the two. A text, note, or body takes the place
 of the one the file holds and must hold more than white space; text is only for a finding, and
 note only for an earlier finding with a note. A note, post_note, or post_categories holds no line
-break. Wording is refused when what goes out, previewed or posted, would show other blocking marks
-than the draft's, the marks collect reads back from the user's comments: a selected finding's
-comment shows its own, if any, and the review body, with every selected finding in it, those of
-the earlier findings and then those of the selected findings; a rewritten reply shows none. A
-rewrite of a reply with results keeps the result headings in their order and adds no other,
+break. Wording is refused when what goes out, previewed or posted, would show other blocking
+marks than the draft's, the marks collect reads back from the user's comments: a selected
+finding's comment shows its own, if any, and the review body, with every selected finding in it,
+those of the earlier findings and then those of the selected findings; a rewritten reply and a
+gate draft's verification reply show none.
+A rewrite of a reply with results keeps the result headings in their order and adds no other,
 counting the headings that start a line outside code, after any indent or list marker: its
 body keeps each heading followed by its result sentence at the start of a line, and each quote
 after its heading, and its post_body, which may be translated, keeps the commit after each
@@ -195,7 +205,8 @@ commit record.
 replies: writes <tmp_dir>/replies.jsonl, a replies file, from the verification in <document> and
 the targets in <tmp_dir>/prior.jsonl, and <tmp_dir>/pr-body.jsonl. A finding verified earlier gets
 a reply only when the verification no longer holds; otherwise it is printed in unchanged. A reply
-outside threads quotes each finding. Each reply records commit, the short SHA its result sentences
+outside threads quotes each finding by its place and text, in one line of at most 200 characters
+with the place in a code span. Each reply records commit, the short SHA its result sentences
 name, and results, what it wrote of each finding in order: id, head, the emoji and heading such as
 ✅ **Major M-1**, result, the result sentence, and quote, the quote line, null in a thread.
 
@@ -208,38 +219,47 @@ findings taken out of finding_ids are ignored}. For a draft,
 wording_missing holds what wording would print as missing, an empty recommendation or not.
 With none missing, a draft is refused, with nothing written, when what goes out would show other
 blocking marks than the draft's, as wording checks, under the selection and wording it holds then.
-post_differs holds the IDs of what goes out in other wording than the preview's, a reply with no
-finding IDs by its kind and target, verdict_labels for the verdict heading, and overview for the
-overview. Findings not posted are listed with Critical and Major first, marked. A reply shows a
-heading for each of its finding IDs its text does not hold, such as **Major M-1**, and one that
-post would send with a mention names its target in a Mentions line.
-For a gate draft, it first waits for GitHub to compute whether the pull request merges, and
-records the verdict it shows as previewed_verdict.
+post_differs names what goes out in other wording than the preview's: a comment or a reply by its
+finding IDs, or its kind and target with none, and the review body as body. Findings not posted are
+listed with Critical and Major first, marked. A replies file's reply shows a heading for each of
+its finding IDs its text does not hold, such as **Major M-1**, and one that post would send with a
+mention names its target in a Mentions line. With both files written, it records in the file, as
+previewed, a digest of what decides what goes out: the content of the file and, for a draft, its
+event, verdict, and merge conflicts. A draft that holds review_id, which post has begun to send,
+is refused.
+For a gate draft, it first waits for GitHub to compute whether the pull request merges. The review
+body lists each earlier finding with its state and whether it blocks, linked to its comment while
+it stays open. The result of its verification is told once: in a reply, listed under Replies, when
+the finding was raised in a thread, and otherwise by its note in that line of the body.
 
-post: sends it. A review needs its wording and its head unchanged, is sent as one pending
-review, and cannot be sent twice. Before anything goes out, it is refused as preview refuses a
-draft that would show other blocking marks. A gate draft also needs its verdict to match
-previewed_verdict, its merge base unchanged, and its since still the commit since picks, and gives
-BLOCK when a selected finding or an earlier finding still open is blocking, or the pull request has
-merge conflicts. When a call fails, the review's state decides:
-one that
-went out anyway counts as posted, one still pending is deleted, and with the state
-unknown the review counts as posted, so that a rerun cannot send it twice. The draft records the
-review once it is created. A rerun of a draft that still holds one reads its state first: one that
-went out counts as posted, one pending is deleted, one gone is forgotten, and with the state unknown
-nothing goes out. Unsent replies need comment_lang, which wording records. A reply to a
-review or an issue comment goes out as an issue comment that mentions its author, unless the
-author is a bot. Replies sent
-are marked in the file, so a rerun skips them. A reply is marked as attempted before it goes
-out, and a rerun sends an attempted one only when the user has no comment with the same body on
-the pull request, in the same thread for a thread reply. --commits refuses a file with findings or a
-reply that marks a finding verified, and refuses to send anything until the pull request
-contains those commits.
+post: sends what the last preview showed, and refuses a file that would send anything else or that
+was never previewed.
+
+A draft goes out as one review, all of it or nothing: a pending review takes the comments and, for
+a gate draft, the replies, and submitting it publishes them. It needs its wording and its head
+unchanged. A gate draft also needs its merge base unchanged and its since still the commit since
+picks, and gives BLOCK when a selected finding or an earlier finding still open is blocking, or the
+pull request has merge conflicts. Before the pending review is created, a draft with a text past
+the limit, or a reply whose thread is not on the pull request, is refused. The draft records the
+pending review as review_id. When a call after that fails, and when a rerun finds review_id, the
+review's state on GitHub decides: one that went out counts as posted, and one pending is deleted.
+After a deletion, nothing went out, review_id is dropped, and a rerun sends the whole review. When
+the state cannot be read, as when GitHub does not find the review, or the pending review cannot be
+deleted, the error says that the outcome is unknown, and to check the pull request and start over.
+A draft whose review went out is refused as already posted.
+
+A replies file goes out one reply at a time and needs comment_lang, which wording records. A reply
+to a review or an issue comment goes out as an issue comment that mentions its author, unless the
+author is a bot. Replies sent are marked in the file, so a rerun skips them. A reply is marked as
+attempted before it goes out, and a rerun sends an attempted one only when the user has no comment
+with the same body on the pull request, in the same thread for a thread reply. --commits refuses a
+file with findings or a reply that marks a finding verified, and refuses to send anything until the
+pull request contains those commits.
 
 post then reads back what it sent: a reply's body, author, and thread, or a review's state, body,
-and number of comments. A difference, or a failure to read, exits 1 and names the URL, with what
-was sent marked in the file, so that a rerun does not send it again. A review a failed call still
-submitted is not read back. The output's confirmed says how much was.
+and number of comments, replies included. A difference, or a failure to read, exits 1 and names the
+URL, and a rerun does not send it again. A review a failed call still submitted is not read back.
+The output's confirmed says how much was.
 
 Prints a JSON object. Exits 1 with an error message on stderr on any failure.
 """
@@ -247,6 +267,7 @@ Prints a JSON object. Exits 1 with an error message on stderr on any failure.
 import argparse
 import datetime
 import glob
+import hashlib
 import json
 import os
 import re
@@ -316,6 +337,9 @@ VERDICTS = ("PASS", "BLOCK")
 ATTENTION = "⚠️"
 SCRATCH_EXCLUDES = [":(top,exclude).claude/tmp", ":(top,exclude).claude/worktrees"]
 REPLY_KINDS = ("thread", "review", "issue_comment", "issue")
+# The fragment of a pull request URL that opens a comment of each target kind.
+ANCHORS = {"thread": "discussion_r", "review": "pullrequestreview-",
+           "issue_comment": "issuecomment-"}
 SHORT_SHA = 10
 PAGE_SIZE = 100
 MAX_PAGES = 100
@@ -335,6 +359,8 @@ COMMENTS = (("review_comments", "review_comment"), ("reviews", "review"),
 FIX_COMMITS = (("commits", "commit"),)
 DRAFT = (("findings", "finding"), ("prior", "prior"), ("waived", "waived"))
 REPLIES = (("replies", "reply"),)
+# The fields of a draft or a replies file that record what was done with it, not what goes out.
+PROGRESS = ("posted", "attempted", "review_id", "previewed")
 LINE_SEPARATORS = {"\u2028": "\\u2028", "\u2029": "\\u2029", "\u0085": "\\u0085"}
 # GraphQL error types that refuse the caller rather than what the call asked for.
 CALLER_ERRORS = {"RATE_LIMITED", "FORBIDDEN", "INSUFFICIENT_SCOPES"}
@@ -366,6 +392,11 @@ mutation($input: AddPullRequestReviewThreadInput!) {
   addPullRequestReviewThread(input: $input) { thread { id } }
 }
 """
+ADD_REPLY = """
+mutation($input: AddPullRequestReviewThreadReplyInput!) {
+  addPullRequestReviewThreadReply(input: $input) { comment { id } }
+}
+"""
 SUBMIT_REVIEW = """
 mutation($input: SubmitPullRequestReviewInput!) {
   submitPullRequestReview(input: $input) { pullRequestReview { url } }
@@ -382,7 +413,7 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       reviewThreads(first: 100, after: $cursor) {
-        nodes { isResolved comments(first: 1) { nodes { databaseId } } }
+        nodes { id isResolved comments(first: 100) { nodes { databaseId } } }
         pageInfo { hasNextPage endCursor }
       }
     }
@@ -426,8 +457,12 @@ LABELS = {
                   " run reviewed; the title, description, CI results, and conversation were"
                   " checked against the whole diff."),
         "prior": "Earlier findings",
+        "resolved": "resolved",
+        "unresolved": "not resolved",
         "not_verified": "not verified",
         "waived": "waived by the reviewer",
+        "thread_link": "thread",
+        "comment_link": "comment",
         "confirmed": "Confirmed at {sha}.",
         "not_resolved": "Not resolved at {sha}.",
         "event": "Event",
@@ -452,8 +487,12 @@ LABELS = {
         "since": ("この回のコードのレビューは、以前のゲート実行がレビューした {sha} 以降の変更のみを"
                   "対象とし、タイトル、説明、CI の結果、会話は差分全体に照らして確認しました。"),
         "prior": "前回までの指摘",
+        "resolved": "解決済み",
+        "unresolved": "未解決",
         "not_verified": "未確認",
         "waived": "レビュアー判断により取り下げ",
+        "thread_link": "スレッド",
+        "comment_link": "コメント",
         "confirmed": "{sha} で対応を確認しました。",
         "not_resolved": "{sha} では未解決です。",
         "event": "イベント",
@@ -494,10 +533,6 @@ class Error(Exception):
 
 class Rejected(Error):
     """GitHub refused what a GraphQL call asked for, so the call changed nothing."""
-
-    def __init__(self, message, types=()):
-        super().__init__(message)
-        self.types = set(types)
 
 
 def executable(name):
@@ -602,7 +637,7 @@ def rejection(error):
         types = {entry["type"] for entry in json.loads(error.stdout)["errors"]}
     except (ValueError, KeyError, TypeError):
         return None
-    return Rejected(str(error), types) if types and not types & CALLER_ERRORS else None
+    return Rejected(str(error)) if types and not types & CALLER_ERRORS else None
 
 
 def graphql(pr, query, **variables):
@@ -688,19 +723,26 @@ def write_json(path, data):
     write_lines(path, [data])
 
 
-def write_records(path, data, layout):
+def record_lines(data, layout):
     listed = {key for key, _ in layout}
     meta = {"type": "meta", **{key: value for key, value in data.items() if key not in listed}}
-    write_lines(path, [meta, *({"type": kind, **entry}
-                               for key, kind in layout for entry in data.get(key, []))])
+    return [meta, *({"type": kind, **entry} for key, kind in layout for entry in data.get(key, []))]
+
+
+def write_records(path, data, layout):
+    write_lines(path, record_lines(data, layout))
 
 
 def is_draft(data):
     return "kind" in data
 
 
+def post_lines(data):
+    return record_lines(data, DRAFT if is_draft(data) else REPLIES)
+
+
 def write_post_file(path, data):
-    write_records(path, data, DRAFT if is_draft(data) else REPLIES)
+    write_lines(path, post_lines(data))
 
 
 def json_lines(path):
@@ -1095,23 +1137,56 @@ def comment_place(comment):
     return f"{comment.get('path')}:{line}" if line else comment.get("path")
 
 
-def is_backed(item, own_outside):
-    """Whether the viewer wrote anything that could withdraw the item, beyond the item itself:
-    `own_outside` holds the key and time of each of the viewer's review bodies and issue comments.
+def without_code(text):
+    """The visible text with a placeholder for each piece of code."""
+    # Only code still matches in visible text; the placeholder keeps what follows a code span off
+    # the start of a line.
+    return HTML_COMMENT_RE.sub("`", without_comments(text).strip())
+
+
+def is_gate_review(review):
+    """Whether a review's visible body opens with the verdict heading of a gate review."""
+    return visible_body(review).startswith(GATE_HEADINGS)
+
+
+def withdrawn_ids(text, gate):
+    """The finding IDs a verification result shows as withdrawn, with ➖ in their result headings,
+    or None for a visible text that is not a verification result: neither the body of a gate review
+    or a comment in one, as `gate` says, nor one that opens with a result heading.
     """
-    if any(reply["own"] for reply in item["replies"]):
-        return True
-    return bool(item["created_at"]) and any(
-        key != item["holder"] and when > item["created_at"] for key, when in own_outside)
+    text = without_code(text)
+    if not gate and not RESULT_LINE_RE.match(text):
+        return None
+    return [FINDING_ID_RE.search(m.group(1)).group() for m in RESULT_LINE_RE.finditer(text)
+            if m.group(1).startswith("➖")]
+
+
+def later_outside(item, own_outside):
+    """The withdrawn_ids of each of the viewer's review bodies and issue comments written after
+    the item, other than the one holding it: `own_outside` holds the key, time, and withdrawn_ids
+    of each.
+    """
+    if not item["created_at"]:
+        return []
+    return [ids for key, when, ids in own_outside
+            if key != item["holder"] and when > item["created_at"]]
+
+
+def backing(item, own_outside, in_thread):
+    """What the viewer's replies in the item's thread, whose withdrawn_ids `in_thread` holds, and
+    the comments later_outside takes for it back: whether any of them is not a verification result,
+    which backs the withdrawal of any finding of the item, and the sorted IDs the verification
+    results among them show as withdrawn.
+    """
+    withdrawn = later_outside(item, own_outside) + in_thread
+    return None in withdrawn, sorted({fid for ids in withdrawn for fid in ids or []})
 
 
 def marks_in(text):
     """The finding ID and blocking word of each mark a comment's text shows outside code, in
     order.
     """
-    # Only code still matches in visible text; the placeholder keeps what follows a code span off
-    # the start of a line.
-    return BLOCKING_MARK_RE.findall(HTML_COMMENT_RE.sub("`", without_comments(text).strip()))
+    return BLOCKING_MARK_RE.findall(without_code(text))
 
 
 def blocking_marks(comments):
@@ -1126,10 +1201,15 @@ def blocking_marks(comments):
 def posted_items(pr, viewer, earlier):
     """The viewer's comments with the replies in their threads and `earlier`, the finding IDs by
     key, on each comment, the conversation outside threads, and the marks in those comments.
+    A thread the viewer started in a review dismissed since is left out whole, its replies in
+    other reviews included, and a reply that a gate review holds is no item.
     """
     reviews, comments, issue_comments = visible_comments(pr)
     dismissed = {r.get("id") for r in reviews if r.get("state") == "DISMISSED"}
-    live = [c for c in comments if c.get("pull_request_review_id") not in dismissed]
+    own_dismissed = {c.get("id") for c in comments if comment_author(c) == viewer
+                     and c.get("pull_request_review_id") in dismissed}
+    live = [c for c in comments if c.get("pull_request_review_id") not in dismissed
+            and c.get("in_reply_to_id") not in own_dismissed]
     standing = [r for r in reviews if r.get("id") not in dismissed]
     review_of = {r.get("id"): r for r in reviews}
     threads = {}
@@ -1139,22 +1219,29 @@ def posted_items(pr, viewer, earlier):
     def own(entry):
         return comment_author(entry) == viewer and visible_body(entry)
 
+    gates = {r.get("id") for r in reviews if own(r) and is_gate_review(r)}
+
+    def withdrawn(entry, review_id=None):
+        return withdrawn_ids(visible_body(entry), review_id in gates)
+
     own_roots = {c.get("id") for c in live if own(c) and not c.get("in_reply_to_id")}
     by_id = {c.get("id"): c for c in live}
-    items = []
+    items, in_threads = [], {}
     for review in filter(own, standing):
         key = f"review:{review.get('id')}"
         items.append(own_item(review, {"kind": "review", "id": review.get("id")}, key, "PR", [],
                               earlier.get(key, []), key))
     for comment in filter(own, live):
         cid, root = comment.get("id"), comment.get("in_reply_to_id")
-        if root in own_roots:
-            continue
         rid = comment.get("pull_request_review_id")
-        replies = [spoken(c, viewer) for c in threads.get(root or cid, []) if c is not comment]
+        if root in own_roots or (root and rid in gates):
+            continue
+        replies = [c for c in threads.get(root or cid, []) if c is not comment]
         item = own_item(comment, {"kind": "thread", "id": cid}, f"thread:{cid}",
-                        comment_place(comment), replies, earlier.get(f"thread:{root or cid}", []),
-                        f"review:{rid}")
+                        comment_place(comment), [spoken(c, viewer) for c in replies],
+                        earlier.get(f"thread:{root or cid}", []), f"review:{rid}")
+        in_threads[item["key"]] = [withdrawn(c, c.get("pull_request_review_id"))
+                                   for c in filter(own, replies)]
         item["review_opening"] = visible_body(review_of.get(rid, {}))[:OPENING_LIMIT]
         if root in by_id:
             item["thread_root"] = spoken(by_id[root], viewer)
@@ -1166,11 +1253,13 @@ def posted_items(pr, viewer, earlier):
     outside = [{"key": f"review:{r.get('id')}", **spoken(r, viewer)} for r in reviews]
     outside += [{"key": f"issue_comment:{c.get('id')}", **spoken(c, viewer)}
                 for c in issue_comments]
-    own_outside = [(f"review:{r.get('id')}", comment_time(r)) for r in filter(own, standing)]
-    own_outside += [(f"issue_comment:{c.get('id')}", comment_time(c))
+    own_outside = [(f"review:{r.get('id')}", comment_time(r), withdrawn(r, r.get("id")))
+                   for r in filter(own, standing)]
+    own_outside += [(f"issue_comment:{c.get('id')}", comment_time(c), withdrawn(c))
                     for c in filter(own, issue_comments)]
     for item in items:
-        item["backed"] = is_backed(item, own_outside)
+        item["backed"], item["backed_ids"] = backing(item, own_outside,
+                                                     in_threads.get(item["key"], []))
     marks = blocking_marks(by_time(filter(own, [*standing, *live, *issue_comments])))
     return items, by_time(entry for entry in outside if entry["text"]), marks
 
@@ -1388,7 +1477,8 @@ def cmd_prior(pr_url, tmp_dir, kind, document, trust=False):
     skip_of = [(i, skipped.get(i["key"], {})) for i in unsettled]
     settled = settled_findings(collected["items"], judged, known_ids(tmp_dir)[1],
                                collected.get("marks", {}))
-    demoted = [f for f in settled if f["state"] == "withdrawn" and not f["backed"]]
+    demoted = [f for f in settled if f["state"] == "withdrawn" and not f["backed"]
+               and f["id"] not in f["backed_ids"]]
     for finding in demoted:
         finding["state"] = "open"
         finding.pop("reason", None)
@@ -1439,7 +1529,7 @@ def since_state(pr, view):
     gates = [r for r in reviews
              if comment_author(r) == view["viewer"]
              and r.get("state") not in ("PENDING", "DISMISSED")
-             and visible_body(r).startswith(GATE_HEADINGS)
+             and is_gate_review(r)
              and COMMIT_RE.fullmatch(r.get("commit_id") or "")]
     head = view["headRefOid"]
     if not gates:
@@ -1499,23 +1589,17 @@ def checked_document(pr, document):
     return header, findings
 
 
-def earlier_verified(tmp_dir):
+def earlier_findings(tmp_dir):
+    """The findings of prior.jsonl by ID."""
     path = os.path.join(tmp_dir, "prior.jsonl")
     if not os.path.exists(path):
-        return set()
-    return {f["id"] for f in read_json(path)["findings"] if f.get("verified")}
+        return {}
+    return {f["id"]: f for f in read_json(path)["findings"]}
 
 
 def earlier_waived(tmp_dir):
     path = os.path.join(tmp_dir, "prior.jsonl")
     return read_json(path).get("waived", []) if os.path.exists(path) else []
-
-
-def earlier_blocking(tmp_dir):
-    path = os.path.join(tmp_dir, "prior.jsonl")
-    if not os.path.exists(path):
-        return {}
-    return {f["id"]: f.get("blocking") for f in read_json(path)["findings"]}
 
 
 def read_blocking(path, ids, tmp_dir):
@@ -1535,7 +1619,10 @@ def read_blocking(path, ids, tmp_dir):
     return judged
 
 
-def prior_states(pr, prior_doc, head, earlier, blocking):
+def prior_states(pr, prior_doc, head, earlier):
+    """The prior records of the findings in prior_doc, with `earlier`, the findings of prior.jsonl
+    by ID, and the IDs left out as unchanged.
+    """
     if not prior_doc:
         return [], []
     header, findings = checked_document(pr, prior_doc)
@@ -1544,17 +1631,17 @@ def prior_states(pr, prior_doc, head, earlier, blocking):
                     f"is at {head}; run /cgh:gate again")
     prior, unchanged = [], []
     for f in findings:
-        verification = f["metadata"].get("Verification", "")
-        checked = verification != PRIOR_VERIFIED
-        verified = checked and has_label(verification, "Verified")
-        if verified and f["id"] in earlier:
+        result = verification_of(f["metadata"].get("Verification", ""))
+        verified, note = result or (False, "")
+        source = earlier.get(f["id"], {})
+        if verified and source.get("verified"):
             unchanged.append(f["id"])
             continue
-        marked = blocking.get(f["id"])
+        marked = source.get("blocking")
         prior.append({"id": f["id"], "severity": f["severity"],
                       "blocking": f["severity"] in SERIOUS if marked is None else marked,
-                      "state": "verified" if verified else "open",
-                      "note": verification.partition(" — ")[2].strip() if checked else ""})
+                      "state": "verified" if verified else "open", "checked": result is not None,
+                      "note": note, "target": source.get("target")})
     return prior, unchanged
 
 
@@ -1573,9 +1660,8 @@ def cmd_draft(pr_url, tmp_dir, document, kind, lang, prior_doc, blocking_path=No
     if moved:
         raise base_moved_error(moved)
     _, used = known_ids(tmp_dir)
-    marks = earlier_blocking(tmp_dir)
-    prior, unchanged = prior_states(pr, prior_doc, view["headRefOid"], earlier_verified(tmp_dir),
-                                    marks)
+    earlier = earlier_findings(tmp_dir)
+    prior, unchanged = prior_states(pr, prior_doc, view["headRefOid"], earlier)
     judged = (read_blocking(blocking_path, {f["id"] for f in findings}, tmp_dir)
               if blocking_path else {})
     numbers = next_numbers([*used, *(p["id"] for p in prior)])
@@ -1602,7 +1688,7 @@ def cmd_draft(pr_url, tmp_dir, document, kind, lang, prior_doc, blocking_path=No
         **({"verdict_labels": {v: v for v in VERDICTS}} if gate else {}),
         **({"force_comment": True} if force_comment else {}),
         **({"since": since} if since else {}),
-        "findings": entries, "prior": prior, "waived": earlier_waived(tmp_dir), "posted": False,
+        "findings": entries, "prior": prior, "waived": earlier_waived(tmp_dir),
     })
     selected = [e for e in entries if e["selected"]]
     return {
@@ -1611,8 +1697,8 @@ def cmd_draft(pr_url, tmp_dir, document, kind, lang, prior_doc, blocking_path=No
         "selected_ids": [e["id"] for e in selected],
         "blocking_unjudged": [e["id"] for e in selected
                               if gate and e["doc_id"] not in judged],
-        "blocking_fallback": [p["id"] for p in prior
-                              if p["state"] == "open" and marks.get(p["id"]) is None],
+        "blocking_fallback": [p["id"] for p in prior if p["state"] == "open"
+                              and earlier.get(p["id"], {}).get("blocking") is None],
         "prior_ids": [p["id"] for p in prior], "unchanged": unchanged,
         "pr_body_path": write_pr_body(tmp_dir, view),
         "by_placement": {p: sum(e["placement"] == p for e in selected)
@@ -1830,8 +1916,48 @@ def wording_missing(draft):
     return missing + (["overview"] if draft["kind"] == "gate" and "overview" not in draft else [])
 
 
+def shown_lang(draft, post):
+    return draft.get("comment_lang", draft["lang"]) if post else draft["lang"]
+
+
+def shown_note(record, post):
+    return (post and record.get("post_note")) or record["note"]
+
+
+def result_place(record):
+    """Where the result of an earlier finding's verification goes out: "thread", as a reply in the
+    thread that raised it, "body", in its line of the review body, or None with none to give.
+    """
+    if record["state"] == "waived" or not record["checked"]:
+        return None
+    return "thread" if (record["target"] or {}).get("kind") == "thread" else "body"
+
+
+def comment_link(url, target, labels):
+    """A link to the comment that raised a finding, or "" with no such comment."""
+    if not target:
+        return ""
+    text = labels["thread_link" if target["kind"] == "thread" else "comment_link"]
+    return f"[{text}]({url}#{ANCHORS[target['kind']]}{target['id']})"
+
+
+def prior_line(draft, record, labels, post):
+    """The line of the review body that shows an earlier finding's state and whether it blocks,
+    with a link to the comment that raised it while it stays open, and its note when its result
+    goes out here.
+    """
+    icon = {"verified": "✅", "waived": "➖"}.get(record["state"], "💬")
+    state = {"verified": labels["resolved"], "waived": labels["waived"]}.get(
+        record["state"], labels["unresolved" if record["checked"] else "not_verified"])
+    link = (comment_link(draft.get("url"), record["target"], labels)
+            if record["state"] == "open" else "")
+    note = shown_note(record, post) if result_place(record) == "body" else ""
+    shown = " — ".join(part for part in (state, link, note) if part)
+    return f"- {icon} **{record['id']}**{blocking_mark(record['blocking'], labels)}: {shown}"
+
+
 def review_body(draft, plan, body_findings, post):
-    lang = draft.get("comment_lang", draft["lang"]) if post else draft["lang"]
+    lang = shown_lang(draft, post)
     labels = labels_for(lang)
     lines = []
     short = draft["head_sha"][:SHORT_SHA]
@@ -1854,18 +1980,26 @@ def review_body(draft, plan, body_findings, post):
         lines += [f"{labels['findings']}: {' / '.join(counts)}", ""]
     if draft["prior"]:
         lines += [f"### {labels['prior']}", ""]
-        for p in draft["prior"]:
-            icon = {"verified": "✅", "waived": "➖"}.get(p["state"], "💬")
-            note = {"waived": labels["waived"]}.get(p["state"])
-            note = note or (post and p.get("post_note")) or p["note"]
-            mark = blocking_mark(p["blocking"], labels)
-            lines.append(f"- {icon} **{p['id']}**{mark}: {note or labels['not_verified']}")
+        lines += [prior_line(draft, p, labels, post) for p in draft["prior"]]
         lines.append("")
     if body_findings:
         lines += [f"### {labels['out_of_diff']}", ""]
         for f in body_findings:
             lines += [finding_block(comment_view(f, post), lang, True), ""]
     return "\n".join(lines).strip()
+
+
+def messages(draft, plan, post):
+    """Each text a draft sends, in the preview's wording or, with post, in the one that goes out:
+    the comment of each selected finding and the reply to each earlier one, by ID, and then the
+    review body, as body, which holds the findings with no comment of their own.
+    """
+    lang = shown_lang(draft, post)
+    in_body = [f for f in plan["selected"] if f["placement"] == "body"]
+    comments = {f["id"]: finding_block(comment_view(f, post), lang, f["placement"] == "file")
+                for f in plan["selected"] if f["placement"] != "body"}
+    return {**comments, **gate_replies(draft, post),
+            "body": review_body(draft, plan, in_body, post)}
 
 
 def checked_size(text, what):
@@ -1875,12 +2009,9 @@ def checked_size(text, what):
     return text
 
 
-def preview_review(draft, view, post):
-    plan = review_plan(draft, view)
-    lang = draft.get("comment_lang", draft["lang"]) if post else draft["lang"]
-    labels = labels_for(lang)
-    by_place = {p: [f for f in plan["selected"] if f["placement"] == p]
-                for p in ("inline", "file", "body")}
+def preview_review(draft, plan, post):
+    labels = labels_for(shown_lang(draft, post))
+    texts = messages(draft, plan, post)
     lines = []
     if plan["verdict"]:
         label = plan["post_label"] if post else plan["label"]
@@ -1890,13 +2021,18 @@ def preview_review(draft, view, post):
         lines += [labels["own_pr"], ""]
     if draft.get("comment_lang"):
         lines += [f"**{labels['comment_lang']}:** {draft['comment_lang']}", ""]
-    lines += [f"## {labels['body']}", "", review_body(draft, plan, by_place["body"], post), ""]
-    for place, title in (("inline", labels["inline"]), ("file", labels["file"])):
-        if by_place[place]:
-            lines += [f"## {title}", ""]
-            for f in by_place[place]:
-                block = finding_block(comment_view(f, post), lang, place == "file")
-                lines += [f"`{f['location']}`", "", block, ""]
+    lines += [f"## {labels['body']}", "", texts["body"], ""]
+    for place in ("inline", "file"):
+        placed = [f for f in plan["selected"] if f["placement"] == place]
+        if placed:
+            lines += [f"## {labels[place]}", ""]
+        for f in placed:
+            lines += [f"`{f['location']}`", "", texts[f["id"]], ""]
+    replied = [p for p in draft["prior"] if result_place(p) == "thread"]
+    if replied:
+        lines += [f"## {labels['replies']}", ""]
+    for p in replied:
+        lines += [comment_link(draft["url"], p["target"], labels), "", texts[p["id"]], ""]
     excluded = [f for f in draft["findings"] if not f["selected"]]
     if excluded and not post:
         lines += [f"## {labels['excluded']}", ""]
@@ -1998,19 +2134,13 @@ def preview_replies(pr, data, viewer, post):
                               "comment_lang": data.get("comment_lang")}
 
 
-def post_differs(data):
-    """The IDs of what goes out in other wording than the preview's."""
+def post_differs(data, plan=None):
+    """The names messages gives, for a draft, or the IDs, for a replies file, of what goes out in
+    other wording than the preview's.
+    """
     if is_draft(data):
-        ids = [f["id"] for f in data["findings"]
-               if f["selected"] and comment_view(f, True) != comment_view(f, False)]
-        ids += [p["id"] for p in data["prior"] if p["state"] != "waived" and p.get("post_note")
-                and p["post_note"] != p["note"]]
-        verdict = data.get("previewed_verdict")
-        if verdict and verdict_label(data, verdict, True) != verdict_label(data, verdict):
-            ids.append("verdict_labels")
-        if data.get("post_overview") and data["post_overview"] != data.get("overview"):
-            ids.append("overview")
-        return ids
+        shown, sent = messages(data, plan, False), messages(data, plan, True)
+        return [name for name, text in shown.items() if sent[name] != text]
     ids = []
     for entry in data["replies"]:
         if entry["selected"] and not entry["posted"] and reply_text(entry, True) != entry["body"]:
@@ -2018,18 +2148,35 @@ def post_differs(data):
     return list(dict.fromkeys(ids))
 
 
+def content_digest(data, plan=None):
+    """The SHA-256 of all that decides what goes out: every field of the file but PROGRESS and, for
+    a draft, what its plan takes from the pull request.
+    """
+    content = [{key: value for key, value in line.items() if key not in PROGRESS}
+               for line in post_lines(data)]
+    if plan:
+        content.append({key: plan[key] for key in ("event", "verdict", "conflict")})
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def refuse_unpreviewed(data, plan=None):
+    if data.get("previewed") != content_digest(data, plan):
+        raise Error("what post would send is not what the last preview showed: preview it again")
+
+
 def cmd_preview(pr_url, path):
     pr = checked_pr(pr_url)
     data = read_post_file(path)
+    plan = None
     if is_draft(data):
+        if data.get("review_id"):
+            raise Error(f"the post of this draft already started: check {pr.url} and run the "
+                        "skill again from the start")
         if not wording_missing(data):
             check_marks(data)
-        view = view_for_draft(pr, data)
-        text, summary = preview_review(data, view, False)
-        post_text, _ = preview_review(data, view, True)
-        if summary["verdict"]:
-            data["previewed_verdict"] = summary["verdict"]
-            write_post_file(path, data)
+        plan = review_plan(data, view_for_draft(pr, data))
+        text, summary = preview_review(data, plan, False)
+        post_text, _ = preview_review(data, plan, True)
     else:
         viewer = view_pr(pr, require_open=False)["viewer"]
         text, summary = preview_replies(pr, data, viewer, False)
@@ -2039,7 +2186,9 @@ def cmd_preview(pr_url, path):
     for name, content in (("preview_path", text), ("post_preview_path", post_text)):
         with open(paths[name], "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
-    return {**paths, **summary, "post_differs": post_differs(data)}
+    data["previewed"] = content_digest(data, plan)
+    write_post_file(path, data)
+    return {**paths, **summary, "post_differs": post_differs(data, plan)}
 
 
 def merge_wording(data, wording):
@@ -2063,7 +2212,7 @@ def merge_wording(data, wording):
                             f"{entry!r}")
             if field in values and not values[field].strip():
                 raise Error(f"malformed wording: {field} is blank: {entry!r}")
-        # A result line of the review body holds note and post_note, and a heading post_categories.
+        # A result line holds note and post_note, and a heading post_categories.
         for field in ("note", "post_note", "post_categories"):
             if field in values and ("\n" in values[field] or "\r" in values[field]):
                 raise Error(f"malformed wording: {field} holds a line break: {entry!r}")
@@ -2074,13 +2223,14 @@ def merge_wording(data, wording):
 
 def check_marks(draft):
     """Refuses wording under which a comment or the review body, previewed or posted, would show
-    other blocking marks than the draft's, with every selected finding in the body.
+    other blocking marks than the draft's, with every selected finding in the body, or a
+    verification reply of a gate draft would show any.
     """
     selected = [f for f in draft["findings"] if f["selected"]]
     plan = {"verdict": "PASS" if draft["kind"] == "gate" else None, "label": "PASS",
             "post_label": "PASS", "conflict": False, "selected": selected}
     for post in (False, True):
-        lang = draft.get("comment_lang", draft["lang"]) if post else draft["lang"]
+        lang = shown_lang(draft, post)
         labels = labels_for(lang)
         for f in selected:
             for with_location in (False, True):
@@ -2090,6 +2240,8 @@ def check_marks(draft):
         expected = drafted_marks(draft["prior"], labels, True) + drafted_marks(selected, labels)
         refuse_marks(marks_in(review_body(draft, plan, selected, post)), expected,
                      "the review body", post)
+        for fid, reply in gate_replies(draft, post).items():
+            refuse_marks(marks_in(reply), [], f"the reply to {fid}", post)
 
 
 def drafted_marks(records, labels, always=False):
@@ -2211,8 +2363,7 @@ def cmd_wording(pr_url, path):
 def add_thread(pr, review_id, finding, draft, as_file):
     body = finding_block(comment_view(finding, True), draft["comment_lang"], as_file)
     path, line = split_location(finding["location"])
-    fields = {"pullRequestReviewId": review_id, "path": path,
-              "body": checked_size(body, f"{finding['id']}")}
+    fields = {"pullRequestReviewId": review_id, "path": path, "body": body}
     if as_file:
         fields["subjectType"] = "FILE"
     else:
@@ -2220,57 +2371,25 @@ def add_thread(pr, review_id, finding, draft, as_file):
     graphql(pr, ADD_THREAD, input=fields)
 
 
-def settle_failed_review(pr, review_id, path, draft, error):
-    """Returns the URL of a review a failed call still submitted; raises otherwise."""
+def settle_review(pr, path, draft):
+    """What came of the review the draft records: its URL when it went out, or None when it was
+    pending, now deleted and dropped from the draft. Raises when neither is sure, as when GitHub
+    does not find it.
+    """
+    review_id = draft["review_id"]
     try:
-        node = graphql(pr, REVIEW_STATE, id=review_id).get("node") or {}
+        node = graphql(pr, REVIEW_STATE, id=review_id)["node"] or {}
         if not node.get("state"):
             raise Error("GitHub did not report its state")
-    except Exception as e:
-        draft["posted"] = True
-        write_post_file(path, draft)
-        raise Error(f"{error}; whether the review went out is unknown ({e}): check {pr.url} "
-                    "before running the skill again") from None
-    if node["state"] != "PENDING":
-        return node.get("url")
-    try:
+        if node["state"] != "PENDING":
+            return node.get("url") or pr.url
         graphql(pr, DELETE_REVIEW, input={"pullRequestReviewId": review_id})
-    except Error as e:
-        raise Error(f"{error}; the pending review could not be deleted ({e}): submit or discard "
-                    "it on GitHub before running the skill again") from None
-    draft.pop("review_id", None)
-    write_post_file(path, draft)
-    raise error
-
-
-def settle_earlier_review(pr, path, draft):
-    """Settles the review an interrupted run of this draft created, before anything goes out."""
-    review_id = draft.get("review_id")
-    if not review_id:
-        return
-    try:
-        node = graphql(pr, REVIEW_STATE, id=review_id).get("node")
-        if node is not None and not node.get("state"):
-            raise Error("GitHub did not report its state")
-    except Exception as e:
-        if isinstance(e, Rejected) and e.types == {"NOT_FOUND"}:
-            node = None
-        else:
-            raise Error(f"whether the review of an earlier run went out is unknown ({e}): nothing "
-                        f"was sent; check {pr.url} and try again") from None
-    if node and node["state"] != "PENDING":
-        draft["posted"] = True
+        del draft["review_id"]
         write_post_file(path, draft)
-        url = node.get("url") or pr.url
-        raise Error(f"this review was already posted by an earlier run: {url}")
-    if node:
-        try:
-            graphql(pr, DELETE_REVIEW, input={"pullRequestReviewId": review_id})
-        except Error as e:
-            raise Error(f"the pending review of an earlier run could not be deleted ({e}): submit "
-                        "or discard it on GitHub before running the skill again") from None
-    draft.pop("review_id")
-    write_post_file(path, draft)
+    except Exception as e:
+        raise Error(f"whether the review went out is unknown ({e}): check {pr.url}, discard any "
+                    "pending review left there, and run the skill again from the start") from None
+    return None
 
 
 def same_text(left, right):
@@ -2278,7 +2397,7 @@ def same_text(left, right):
     return normalized[0] == normalized[1]
 
 
-def confirm_review(pr, review_id, url, event, body, threads):
+def confirm_review(pr, review_id, url, event, body, comments):
     try:
         node = graphql(pr, REVIEW_STATE, id=review_id).get("node") or {}
     except Error as e:
@@ -2289,19 +2408,19 @@ def confirm_review(pr, review_id, url, event, body, threads):
     if not same_text(node.get("body"), body):
         problems.append("another body")
     found = (node.get("comments") or {}).get("totalCount")
-    if found != threads:
-        problems.append(f"{found} comments of {threads}")
+    if found != comments:
+        problems.append(f"{found} comments of {comments}")
     if problems:
         raise Error(f"the review at {url} went out but reads back with {', '.join(problems)}")
 
 
 def post_review(pr, path, draft):
-    if draft.get("posted"):
-        raise Error("this review was already posted")
-    view = view_for_draft(pr, draft)
     if (draft.get("url") or "").casefold() != pr.url.casefold():
         raise Error(f"{path} is not a draft of {pr.url}")
-    settle_earlier_review(pr, path, draft)
+    posted = settle_review(pr, path, draft) if draft.get("review_id") else None
+    if posted:
+        raise Error(f"this review was already posted: {posted}")
+    view = view_for_draft(pr, draft)
     if view["headRefOid"] != draft["head_sha"]:
         raise Error(f"the pull request moved past the reviewed head {draft['head_sha']} to "
                     f"{view['headRefOid']}; run the skill again")
@@ -2315,20 +2434,21 @@ def post_review(pr, path, draft):
     missing = wording_missing(draft)
     if not draft.get("comment_lang") or missing:
         raise Error(f"the wording is not complete, run gh-review.py wording first: {missing}")
-    check_marks(draft)
-    previewed = draft.get("previewed_verdict")
-    if draft["kind"] == "gate" and previewed != plan["verdict"]:
-        shown = f"the preview showed {previewed}" if previewed else "no preview was made"
-        raise Error(f"{shown}, but the verdict is now {plan['verdict']}; preview it again")
+    refuse_unpreviewed(draft, plan)
+    texts = messages(draft, plan, True)
+    for name, text in texts.items():
+        checked_size(text, name)
+    threads = reply_threads(pr, draft)
     try:
         created = graphql(pr, ADD_REVIEW, input={"pullRequestId": view["id"],
                                                  "commitOID": draft["head_sha"]})
-    except Error as e:
-        raise Error(f"{e}; a pending review of yours may be in the way: submit or discard it on "
-                    "GitHub before running the skill again") from None
-    review_id = created["addPullRequestReview"]["pullRequestReview"]["id"]
+        review_id = created["addPullRequestReview"]["pullRequestReview"]["id"]
+    except Exception as e:
+        raise Error(f"{e}; nothing was posted; a pending review of yours may be in the way, left "
+                    "by an earlier post or one you are still writing: discard it on GitHub and "
+                    "post again") from None
     to_body, fallbacks = [], []
-    counts = {"inline": 0, "file": 0}
+    counts = {"inline": 0, "file": 0, "replies": 0}
     recovered = None
     try:
         draft["review_id"] = review_id
@@ -2352,22 +2472,29 @@ def post_review(pr, path, draft):
                 if place == "file":
                     fallbacks.append(finding["id"])
                 to_body.append(finding)
+        for fid, thread in threads.items():
+            graphql(pr, ADD_REPLY, input={"pullRequestReviewId": review_id,
+                                          "pullRequestReviewThreadId": thread, "body": texts[fid]})
+            counts["replies"] += 1
         body = checked_size(review_body(draft, plan, to_body, True), "the review body")
         submitted = graphql(pr, SUBMIT_REVIEW, input={
             "pullRequestReviewId": review_id, "event": plan["event"], "body": body})
         url = submitted["submitPullRequestReview"]["pullRequestReview"]["url"]
     except Exception as e:
         # GitHub can apply a submit whose response fails.
-        url = settle_failed_review(pr, review_id, path, draft, e)
+        try:
+            url = settle_review(pr, path, draft)
+        except Error as unsettled:
+            raise Error(f"{e}; {unsettled}") from None
+        if not url:
+            raise Error(f"{e}; nothing was posted") from None
         recovered = str(e)
-    draft["posted"] = True
-    write_post_file(path, draft)
     if not recovered:
-        confirm_review(pr, review_id, url, plan["event"], body, counts["inline"] + counts["file"])
+        confirm_review(pr, review_id, url, plan["event"], body, sum(counts.values()))
     return {
         "review_url": url,
         "event": plan["event"], "verdict": plan["verdict"], "own_pr": plan["own_pr"],
-        "inline": counts["inline"], "file": counts["file"], "body": len(to_body),
+        **counts, "body": len(to_body),
         "fallbacks": fallbacks, "recovered_from": recovered, "confirmed": not recovered,
     }
 
@@ -2454,6 +2581,7 @@ def post_replies(pr, path, data):
     replies = validated_replies(data)
     if not data.get("comment_lang") and any(e["selected"] and not e["posted"] for e in replies):
         raise Error("the wording is not complete, run gh-review.py wording first")
+    refuse_unpreviewed(data)
     viewer = view_pr(pr, require_open=False)["viewer"]
     urls = []
     for entry in replies:
@@ -2545,28 +2673,40 @@ def cmd_comments(pr_url, tmp_dir):
     return {"path": path, "pr_body_path": write_pr_body(tmp_dir, view)}
 
 
-def resolved_roots(pr):
-    """The IDs of the first comments of the threads resolved on GitHub."""
-    roots, cursor = set(), None
+def review_threads(pr):
+    """The review threads, each with its node ID and whether it is resolved, by the ID of each of
+    their first 100 comments.
+    """
+    threads, cursor = {}, None
     for _ in range(MAX_PAGES):
         data = graphql(pr, REVIEW_THREADS, owner=pr.owner, name=pr.name, number=pr.number,
                        cursor=cursor)
-        threads = data["repository"]["pullRequest"]["reviewThreads"]
-        for thread in threads["nodes"]:
-            first = thread["comments"]["nodes"]
-            if thread["isResolved"] and first:
-                roots.add(first[0]["databaseId"])
-        if not threads["pageInfo"]["hasNextPage"]:
+        page = data["repository"]["pullRequest"]["reviewThreads"]
+        for thread in page["nodes"]:
+            threads.update((c["databaseId"], thread) for c in thread["comments"]["nodes"])
+        if not page["pageInfo"]["hasNextPage"]:
             break
-        cursor = threads["pageInfo"]["endCursor"]
-    return roots
+        cursor = page["pageInfo"]["endCursor"]
+    return threads
+
+
+def reply_threads(pr, draft):
+    """The node ID of the thread each of gate_replies goes in, by finding ID."""
+    targets = {p["id"]: p["target"]["id"] for p in draft["prior"] if result_place(p) == "thread"}
+    threads = review_threads(pr) if targets else {}
+    lost = [fid for fid, comment in targets.items() if comment not in threads]
+    if lost:
+        raise Error(f"no thread of {pr.url} holds the comment that raised {', '.join(lost)}; run "
+                    "the skill again")
+    return {fid: threads[comment]["id"] for fid, comment in targets.items()}
 
 
 def cmd_raised(pr_url, tmp_dir, discussion=False):
     pr = checked_pr(pr_url)
     reviews, comments, issue_comments = visible_comments(pr)
     dismissed = {r.get("id") for r in reviews if r.get("state") == "DISMISSED"}
-    resolved = set() if discussion else resolved_roots(pr)
+    resolved = set() if discussion else {
+        comment for comment, thread in review_threads(pr).items() if thread["isResolved"]}
     review_of = {r.get("id"): r for r in reviews}
     review_id_of = {c.get("id"): c.get("pull_request_review_id") for c in comments}
 
@@ -2648,14 +2788,70 @@ def cmd_fixes(pr_url, tmp_dir, document):
     }
 
 
-def quoted_finding(finding):
-    """The place and text of a finding, by which a reply outside a thread names it."""
-    location = (finding.get("location") or "").replace("`", "")
-    parts = [f"`{location}`"] if location and location != "PR" else []
-    text = " ".join((finding.get("text") or "").split())[:QUOTE_LIMIT]
+def finding_quote(finding):
+    """The place and text of a finding, by which a reply outside a thread names it, as one line of
+    at most QUOTE_LIMIT characters, or "".
+    """
+    location = document_location(finding.get("location") or "")
+    parts = [f"`{location[:QUOTE_LIMIT - 2]}`"] if location and location != "PR" else []
+    room = QUOTE_LIMIT - sum(len(part) + 1 for part in parts)
+    text = " ".join((finding.get("text") or "").split())[:room] if room > 0 else ""
     if text:
         parts.append(text)
-    return "\n\n> " + " ".join(parts) if parts else ""
+    return " ".join(parts)
+
+
+def verification_of(verification):
+    """The result of a Verification line as (verified, note), or None when it gives none. The
+    note loses its leading tag, and is empty for a finding fixed as recommended.
+    """
+    if not verification or verification == PRIOR_VERIFIED:
+        return None
+    note = verification.partition(" — ")[2].strip()
+    verified = has_label(verification, "Verified")
+    if verified and note.startswith("[as-recommended]"):
+        return True, ""
+    return verified, re.sub(r"^\[(?:as-recommended|differs)\]\s*", "", note)
+
+
+def result_of(fid, verified, note, labels, short):
+    """A finding's result in a verification reply: its heading, its result sentence, and text, the
+    two joined and followed by the note.
+    """
+    head = f"{'✅' if verified else '💬'} **{severity_of(fid)} {fid}**"
+    result = labels["confirmed" if verified else "not_resolved"].format(sha=short)
+    text = f"{head}: {result}" + (f" {note}" if note or not verified else "")
+    return {"id": fid, "head": head, "result": result, "text": text, "verified": verified}
+
+
+def reply_of(kind, target_id, results, short):
+    """A reply record of the results, each quoted outside threads."""
+    quotes = [f"> {r['quote']}" if kind != "thread" and r["quote"] else None for r in results]
+    return {"kind": kind, "target_id": target_id, "finding_ids": [r["id"] for r in results],
+            "body": "\n\n".join(r["text"] + (f"\n\n{quote}" if quote else "")
+                                for r, quote in zip(results, quotes)),
+            "verified": [r["id"] for r in results if r["verified"]], "commit": short,
+            "results": [{"id": r["id"], "head": r["head"], "result": r["result"], "quote": quote}
+                        for r, quote in zip(results, quotes)]}
+
+
+def grouped_replies(results, short):
+    """The replies of the results, each with its finding's target and quote: one in the thread of
+    each finding raised in a thread, then one issue comment for all the others.
+    """
+    replies = [reply_of("thread", r["target"]["id"], [r], short)
+               for r in results if r["target"]["kind"] == "thread"]
+    outside = [r for r in results if r["target"]["kind"] != "thread"]
+    return replies + ([reply_of("issue", None, outside, short)] if outside else [])
+
+
+def gate_replies(draft, post):
+    """The reply that gives the result of each earlier finding raised in a thread, by ID."""
+    labels = labels_for(shown_lang(draft, post))
+    short = draft["head_sha"][:SHORT_SHA]
+    return {p["id"]: result_of(p["id"], p["state"] == "verified", shown_note(p, post), labels,
+                               short)["text"]
+            for p in draft["prior"] if result_place(p) == "thread"}
 
 
 def cmd_replies(pr_url, tmp_dir, document, lang):
@@ -2663,51 +2859,24 @@ def cmd_replies(pr_url, tmp_dir, document, lang):
     header, findings = checked_document(pr, document)
     labels = labels_for(lang)
     short = header["head_sha"][:SHORT_SHA]
-    prior = read_json(os.path.join(tmp_dir, "prior.jsonl"))["findings"]
-    posted = {f["id"]: f for f in prior}
-    earlier = {f["id"] for f in prior if f.get("verified")}
-    replies, body_lines, body_ids, body_verified, unverified = [], [], [], [], []
-    unchanged, body_results = [], []
+    posted = {f["id"]: f for f in read_json(os.path.join(tmp_dir, "prior.jsonl"))["findings"]}
+    results, unverified, unchanged = [], [], []
     for finding in findings:
-        fid, verification = finding["id"], finding["metadata"].get("Verification", "")
+        fid = finding["id"]
         source = posted.get(fid)
         if not source:
             continue
-        target = source["target"]
-        if not verification or verification == PRIOR_VERIFIED:
+        result = verification_of(finding["metadata"].get("Verification", ""))
+        if result is None:
             unverified.append(fid)
             continue
-        note = verification.partition(" — ")[2].strip()
-        verified = has_label(verification, "Verified")
-        if verified and fid in earlier:
+        verified, note = result
+        if verified and source.get("verified"):
             unchanged.append(fid)
             continue
-        as_recommended = note.startswith("[as-recommended]")
-        note = re.sub(r"^\[(?:as-recommended|differs)\]\s*", "", note)
-        head = f"{'✅' if verified else '💬'} **{severity_of(fid)} {fid}**"
-        result = labels["confirmed" if verified else "not_resolved"].format(sha=short)
-        if verified:
-            text = f"{head}: {result}"
-            if not as_recommended and note:
-                text += f" {note}"
-        else:
-            text = f"{head}: {result} {note}"
-        written = {"id": fid, "head": head, "result": result, "quote": None}
-        if target["kind"] == "thread":
-            replies.append({"kind": "thread", "target_id": target["id"], "finding_ids": [fid],
-                            "body": text, "verified": [fid] if verified else [],
-                            "commit": short, "results": [written]})
-        else:
-            quote = quoted_finding(source)
-            body_lines.append(text + quote)
-            body_ids.append(fid)
-            body_results.append({**written, "quote": quote.lstrip("\n") or None})
-            if verified:
-                body_verified.append(fid)
-    if body_lines:
-        replies.append({"kind": "issue", "target_id": None, "finding_ids": body_ids,
-                        "body": "\n\n".join(body_lines), "verified": body_verified,
-                        "commit": short, "results": body_results})
+        results.append({**result_of(fid, verified, note, labels, short),
+                        "target": source["target"], "quote": finding_quote(source)})
+    replies = grouped_replies(results, short)
     path = os.path.join(tmp_dir, "replies.jsonl")
     write_records(path, {"replies": replies}, REPLIES)
     return {"path": path, "replies": len(replies), "unverified": unverified,

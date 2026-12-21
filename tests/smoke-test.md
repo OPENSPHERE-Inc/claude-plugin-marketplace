@@ -128,3 +128,46 @@ marketplace and exercise the scenarios below.
 Exercise `/cgh:review`, `/cgh:gate`, `/cgh:respond`, and `/cgh:resolve` on a pull request of a
 scratch repository: they post to GitHub under your account.
 
+- `/cgh:gate` on a pull request with two bugs on changed lines and a description that claims a
+  change the diff does not make, such as an update to a file the diff does not touch, posted as
+  BLOCK with two inline findings and one in the review body.
+  Fix one bug, push, and run `/cgh:gate` again. At its preview, ask to keep back only the reply on
+  the other bug and to post the rest. When the skill has answered, waive the finding on that bug,
+  change whether the finding on the description blocks, then post.
+  Check that:
+  - Asked to keep back only the reply, the skill posted nothing. It said that this takes waiving
+    the finding, and that waiving drops the finding from the verdict and from later runs. While it
+    waited, the finding's line in `.claude/tmp/cgh-gate-*/draft.jsonl` still had
+    `"state": "open"`, and the verdict was the one first previewed.
+  - The thread of the fixed bug has a reply with its result and the commit checked at. It went
+    out with the new review: in `gh api repos/{owner}/{repo}/pulls/{number}/comments`, its
+    `pull_request_review_id` is the number at the end of that review's URL.
+  - The thread of the waived finding has no reply.
+  - The new review body lists each earlier finding with its ID, whether it blocks, and its state.
+    Only the line of the finding on the description also says what its verification found, and the
+    link on that line opens the review that raised it.
+  - The second run left no comment on the pull request outside the new review.
+  - The second run posts no new finding on the bug left unfixed or on the description's claim.
+    In the review document it reports, a finding that restates either is triaged 🚫 Won't Fix.
+  - Running `/cgh:gate` once more with no change reads that state back:
+    - The finding on the fixed bug is in `unchanged`, and the waived finding is not checked.
+    - The finding on the description keeps the blocking judgment set at the second run's
+      preview, and `blocking_fallback` is empty.
+- `/cgh:resolve` on a pull request on which you posted by hand one Comment review with no inline
+  comments, whose body reports two bugs, each with its file and line, both fixed and pushed since.
+  At its preview, ask to keep back the reply on one of them, then post.
+  Check that the one comment on the pull request that answers them holds the result and the
+  quote of the other finding only.
+- `/cgh:resolve` on a pull request on which `/cgh:review` posted two inline findings, both fixed
+  and pushed, so that its preview holds two replies.
+  While it waits at the preview, use `git remote set-url` in another terminal to point every
+  remote of the clone that names the pull request's repository at another repository.
+  Tell it to post: `post` fails, since the pull request's repository is no longer a remote.
+  Then ask to keep back one of the replies and post the other: the `preview` it runs before
+  `post` fails for the same reason.
+  Check that:
+  - The skill shows the error of `preview` and waits for your instruction, and
+    `.claude/tmp/cgh-resolve-*/replies.jsonl` is still there.
+  - After you point the remotes back and tell it to post, `preview` succeeds before `post` sends
+    anything, and the pull request then has the verification reply you did not keep back, once,
+    and none in the thread of the other finding.
