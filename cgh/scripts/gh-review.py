@@ -66,11 +66,14 @@ records follow, without replies and thread_root, which follow them one comment a
 item, the key of its item: the thread_root records, of each item that has one, and then the reply
 records, each item's replies in item order, oldest first. Then, when it holds an item with no thread
 or kind is gate, come conversation records, the conversation outside threads, with the key of each
-entry. items.jsonl also records backed: whether the user replied in the item's thread, or wrote
-after it, outside the review holding it, a review body or an issue comment that does not open with
-a result heading, backed_ids, the finding IDs named by the result headings of those that do, and
-marks, by finding ID, whether the user's comments outside dismissed reviews and those threads last
-showed it as blocking, in the form this script posts at the start of a line.
+entry. items.jsonl also records backed, backed_ids, and marks. The first two come from the user's
+replies in the item's thread and the review bodies and issue comments the user wrote after the
+item, outside the review holding it, all with visible text and outside dismissed reviews. backed is
+whether any of these is not a verification result, which is the body of a gate review or a comment
+that opens with a result heading. backed_ids holds the finding IDs that the verification results
+among them show as withdrawn, with ➖. marks is, by finding ID, whether the user's comments outside
+dismissed reviews and those threads last showed it as blocking, in the form this script posts at
+the start of a line.
 
 prior: reads the judgment of each batch from <tmp_dir>/posted/extract-<n>.jsonl, a single object,
 and names any file that is missing or malformed, removing a malformed one: a key must be an item of
@@ -1149,19 +1152,27 @@ def without_code(text):
     return HTML_COMMENT_RE.sub("`", without_comments(text).strip())
 
 
-def result_ids(comment):
-    """The finding IDs the result headings of a verification reply name, or None for a comment
-    that does not open with a result heading.
+def is_gate_review(review):
+    """Whether a review's visible body opens with the verdict heading of a gate review."""
+    return visible_body(review).startswith(GATE_HEADINGS)
+
+
+def withdrawn_ids(text, gate=False):
+    """The finding IDs a verification result shows as withdrawn, with ➖ in their result headings,
+    or None for a visible text that is not a verification result: neither a gate review's body, as
+    `gate` says, nor one that opens with a result heading.
     """
-    text = without_code(comment.get("body") or "")
-    if not RESULT_LINE_RE.match(text):
+    text = without_code(text)
+    if not gate and not RESULT_LINE_RE.match(text):
         return None
-    return [FINDING_ID_RE.search(m.group(1)).group() for m in RESULT_LINE_RE.finditer(text)]
+    return [FINDING_ID_RE.search(m.group(1)).group() for m in RESULT_LINE_RE.finditer(text)
+            if m.group(1).startswith("➖")]
 
 
 def later_outside(item, own_outside):
-    """The result_ids of each of the viewer's review bodies and issue comments written after the
-    item, other than the one holding it: `own_outside` holds the key, time, and result_ids of each.
+    """The withdrawn_ids of each of the viewer's review bodies and issue comments written after
+    the item, other than the one holding it: `own_outside` holds the key, time, and withdrawn_ids
+    of each.
     """
     if not item["created_at"]:
         return []
@@ -1169,12 +1180,15 @@ def later_outside(item, own_outside):
             if key != item["holder"] and when > item["created_at"]]
 
 
-def is_backed(item, later):
-    """Whether the viewer wrote anything that could withdraw any finding of the item, beyond the
-    item itself: a reply in its thread, or one of `later`, what later_outside gives for it, that
-    is not a verification reply, which can withdraw only the findings it names.
+def backing(item, own_outside):
+    """What the viewer's replies in the item's thread and the comments later_outside takes for it
+    back: whether any of them is not a verification result, which backs the withdrawal of any
+    finding of the item, and the sorted IDs the verification results among them show as withdrawn.
     """
-    return any(reply["own"] for reply in item["replies"]) or None in later
+    withdrawn = later_outside(item, own_outside)
+    withdrawn += [withdrawn_ids(reply["text"]) for reply in item["replies"]
+                  if reply["own"] and reply["text"]]
+    return None in withdrawn, sorted({fid for ids in withdrawn for fid in ids or []})
 
 
 def marks_in(text):
@@ -1241,14 +1255,14 @@ def posted_items(pr, viewer, earlier):
     outside = [{"key": f"review:{r.get('id')}", **spoken(r, viewer)} for r in reviews]
     outside += [{"key": f"issue_comment:{c.get('id')}", **spoken(c, viewer)}
                 for c in issue_comments]
-    own_outside = [(f"review:{r.get('id')}", comment_time(r), result_ids(r))
+    own_outside = [(f"review:{r.get('id')}", comment_time(r),
+                    withdrawn_ids(visible_body(r), is_gate_review(r)))
                    for r in filter(own, standing)]
-    own_outside += [(f"issue_comment:{c.get('id')}", comment_time(c), result_ids(c))
+    own_outside += [(f"issue_comment:{c.get('id')}", comment_time(c),
+                     withdrawn_ids(visible_body(c)))
                     for c in filter(own, issue_comments)]
     for item in items:
-        later = later_outside(item, own_outside)
-        item["backed"] = is_backed(item, later)
-        item["backed_ids"] = sorted({fid for ids in later for fid in ids or []})
+        item["backed"], item["backed_ids"] = backing(item, own_outside)
     marks = blocking_marks(by_time(filter(own, [*standing, *live, *issue_comments])))
     return items, by_time(entry for entry in outside if entry["text"]), marks
 
@@ -1518,7 +1532,7 @@ def since_state(pr, view):
     gates = [r for r in reviews
              if comment_author(r) == view["viewer"]
              and r.get("state") not in ("PENDING", "DISMISSED")
-             and visible_body(r).startswith(GATE_HEADINGS)
+             and is_gate_review(r)
              and COMMIT_RE.fullmatch(r.get("commit_id") or "")]
     head = view["headRefOid"]
     if not gates:
