@@ -131,9 +131,14 @@ scratch repository: they post to GitHub under your account.
 - `/cgh:gate` on a pull request with two bugs on changed lines and a description that claims a
   change the diff does not make, such as an update to a file the diff does not touch, posted as
   BLOCK with two inline findings and one in the review body.
-  Fix one bug, push, and run `/cgh:gate` again. At its preview, waive the finding on the other
-  bug, change whether the finding on the description blocks, then post.
+  Fix one bug, push, and run `/cgh:gate` again. At its preview, ask to keep back only the reply on
+  the other bug and to post the rest. When the skill has answered, waive the finding on that bug,
+  change whether the finding on the description blocks, then post.
   Check that:
+  - Asked to keep back only the reply, the skill posted nothing. It said that this takes waiving
+    the finding, and that waiving drops the finding from the verdict and from later runs. While it
+    waited, the finding's line in `.claude/tmp/cgh-gate-*/draft.jsonl` still had
+    `"state": "open"`, and the verdict was the one first previewed.
   - The thread of the fixed bug has a reply with its result and the commit checked at. It went
     out with the new review: in `gh api repos/{owner}/{repo}/pulls/{number}/comments`, its
     `pull_request_review_id` is the number at the end of that review's URL.

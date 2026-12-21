@@ -201,8 +201,9 @@ current head with `/creview:resolve` and reviews the whole pull request again.
   - Any other finding, such as one raised in a review body, is explained on its line in the new
     review body.
   - A finding left without a verification result shows as not verified and gets no reply.
-- To accept an earlier finding without a fix, tell the skill to waive it at the preview: it gets
-  no reply or explanation, and later runs do not report it again.
+- To accept an earlier finding without a fix, tell the skill to waive it at the preview: it no
+  longer counts toward the verdict, it gets no reply or explanation, and later runs do not report
+  it again.
 - Earlier findings already verified are checked again. One that still holds is left out of the
   review body and gets no reply, and one that no longer holds is reported as not resolved again.
 - A problem an earlier finding records is not raised again as a new finding: verifying that
