@@ -468,8 +468,9 @@ The state lives on the pull request, so a later run needs nothing from an earlie
 ## Limitations
 
 - A review from `/cgh:review` or `/cgh:gate` goes out whole, `/cgh:gate`'s replies included, or not
-  at all. When a post fails, the skill checks the review on GitHub: one that went out counts as
-  posted, and one still pending is deleted, so that you can post it again.
+  at all. When a post fails after creating its pending review, the skill checks that review on
+  GitHub: one that went out counts as posted, and one still pending is deleted, so that you can
+  post it again.
   - When the skill cannot tell whether the review went out, it says so: check the pull request,
     discard any pending review left there, and run the skill again from the start.
 - `/cgh:gate` posts nothing when a thread it has to reply in is no longer on the pull request: run
@@ -489,7 +490,9 @@ The state lives on the pull request, so a later run needs nothing from an earlie
 - A PASS goes out as Comment, which does not clear a Request Changes you sent earlier: it stays
   on GitHub until it is dismissed, and dismissing it takes that review's findings out of later
   runs.
-- GitHub allows one pending review per user on a pull request. Submit or discard yours first.
+- GitHub allows one pending review per user on a pull request. Submit or discard yours first: when
+  `/cgh:review` or `/cgh:gate` cannot create its own, it posts nothing and tells you to discard the
+  one that may be in the way.
   Discard one that a stopped post left: submitting it would publish only part of the review.
 - Reading finding IDs and judging where findings stand take sub-agents on every run, cost tokens,
   and can vary between runs. An ID removed from a comment's text, or misread, can make a finding
