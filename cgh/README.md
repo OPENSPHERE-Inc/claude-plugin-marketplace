@@ -451,7 +451,8 @@ The state lives on the pull request, so a later run needs nothing from an earlie
   `/cgh:resolve` checks only your own findings, and `/cgh:gate` only its own, while it reads every
   comment for discussions. Dismissing a review drops its findings from those checks and from those
   discussions, along with every reply in its threads, such as the verification replies of a later
-  `/cgh:gate` run.
+  `/cgh:gate` run. The exception is a finding you raised in a reply in someone else's thread: the
+  checks still keep it when that person's review is dismissed.
 - A thread marked resolved on GitHub counts as dealt with in `/cgh:respond`, and the skill reports
   how many it left out.
 - A sub-agent reads which finding IDs your comments use, in context, from their visible text. New

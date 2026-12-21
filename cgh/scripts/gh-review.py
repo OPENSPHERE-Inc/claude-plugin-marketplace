@@ -54,8 +54,8 @@ extracts.
 
 collect: writes <tmp_dir>/posted/items.jsonl, a single object, and batch-<n>.jsonl, record files.
 Each comment of the authenticated user with visible text, outside pending and dismissed reviews and
-the threads whose first comment is in a dismissed review, is an item, except that a reply in one
-of that user's own threads stays a reply of that thread's item.
+the threads that user started in a dismissed review, is an item, except that a reply in one of
+that user's own threads stays a reply of that thread's item.
 Which of them hold findings of --kind is judged by whoever reads the batches. An item has key
 (review:<id>, thread:<own id>, or issue_comment:<id>), earlier_ids, the IDs finding-ids.jsonl gives
 its comment or thread, location, text, the replies in its thread, and, when it is in a thread,
@@ -66,10 +66,11 @@ records follow, without replies and thread_root, which follow them one comment a
 item, the key of its item: the thread_root records, of each item that has one, and then the reply
 records, each item's replies in item order, oldest first. Then, when it holds an item with no thread
 or kind is gate, come conversation records, the conversation outside threads, with the key of each
-entry. items.jsonl also records backed: whether the user replied in the item's thread, or wrote a
-review body or an issue comment after it other than the one holding it, and marks, by finding ID,
-whether the user's comments outside dismissed reviews and those threads last showed it as blocking,
-in the form this script posts at the start of a line.
+entry. items.jsonl also records backed: whether the user replied in the item's thread, or wrote
+after it, outside the review holding it, a review body or an issue comment that does not open with
+a result heading, backed_ids, the finding IDs named by the result headings of those that do, and
+marks, by finding ID, whether the user's comments outside dismissed reviews and those threads last
+showed it as blocking, in the form this script posts at the start of a line.
 
 prior: reads the judgment of each batch from <tmp_dir>/posted/extract-<n>.jsonl, a single object,
 and names any file that is missing or malformed, removing a malformed one: a key must be an item of
@@ -81,7 +82,8 @@ off. A finding judged verified has a Verification line, so that the verification
 again; one with a reason not to change it has a Won't Fix triage. A comment the judgment left out
 holds no finding. A finding keeps the earlier ID the judgment names, its comment's only earlier ID
 when it is that comment's only finding, or else takes the next free number; an ID an earlier finding
-took counts as none. A finding judged withdrawn that is not backed stays open, printed in demoted.
+took counts as none. A finding judged withdrawn stays open, printed in demoted, when its item is not
+backed and backed_ids does not hold its ID.
 Stops when there are findings and the working tree holds what the pull request does not: commits
 past its head, or uncommitted changes at its head. A finding judged withdrawn rests on that judgment
 of the comments alone, with the code unchecked, so it is recorded with its reason: in prior.jsonl's
@@ -230,7 +232,9 @@ post_differs are those of the reply records not sent yet, with their selection a
 draft whose review counts as posted is previewed even when the pull request is closed, as only
 those replies, with previewed_verdict kept: it prints that verdict as verdict, own_pr,
 comment_lang, and replies, post_differs holds only replies, and it is refused, with nothing
-written, when a reply still to go out would show a blocking mark.
+written, when a reply still to go out would show a blocking mark. The state of the review a gate
+draft holds from an interrupted post is read first: one that went out makes the draft count as
+posted from then on, and with the state unknown the preview is refused with nothing written.
 
 post: sends it. A review needs its wording and its head unchanged, is sent as one pending
 review, and cannot be sent twice. Before anything goes out, it is refused as preview refuses a
@@ -1138,23 +1142,46 @@ def comment_place(comment):
     return f"{comment.get('path')}:{line}" if line else comment.get("path")
 
 
-def is_backed(item, own_outside):
-    """Whether the viewer wrote anything that could withdraw the item, beyond the item itself:
-    `own_outside` holds the key and time of each of the viewer's review bodies and issue comments.
+def without_code(text):
+    """The visible text with a placeholder for each piece of code."""
+    # Only code still matches in visible text; the placeholder keeps what follows a code span off
+    # the start of a line.
+    return HTML_COMMENT_RE.sub("`", without_comments(text).strip())
+
+
+def result_ids(comment):
+    """The finding IDs the result headings of a verification reply name, or None for a comment
+    that does not open with a result heading.
     """
-    if any(reply["own"] for reply in item["replies"]):
-        return True
-    return bool(item["created_at"]) and any(
-        key != item["holder"] and when > item["created_at"] for key, when in own_outside)
+    text = without_code(comment.get("body") or "")
+    if not RESULT_LINE_RE.match(text):
+        return None
+    return [FINDING_ID_RE.search(m.group(1)).group() for m in RESULT_LINE_RE.finditer(text)]
+
+
+def later_outside(item, own_outside):
+    """The result_ids of each of the viewer's review bodies and issue comments written after the
+    item, other than the one holding it: `own_outside` holds the key, time, and result_ids of each.
+    """
+    if not item["created_at"]:
+        return []
+    return [ids for key, when, ids in own_outside
+            if key != item["holder"] and when > item["created_at"]]
+
+
+def is_backed(item, later):
+    """Whether the viewer wrote anything that could withdraw any finding of the item, beyond the
+    item itself: a reply in its thread, or one of `later`, what later_outside gives for it, that
+    is not a verification reply, which can withdraw only the findings it names.
+    """
+    return any(reply["own"] for reply in item["replies"]) or None in later
 
 
 def marks_in(text):
     """The finding ID and blocking word of each mark a comment's text shows outside code, in
     order.
     """
-    # Only code still matches in visible text; the placeholder keeps what follows a code span off
-    # the start of a line.
-    return BLOCKING_MARK_RE.findall(HTML_COMMENT_RE.sub("`", without_comments(text).strip()))
+    return BLOCKING_MARK_RE.findall(without_code(text))
 
 
 def blocking_marks(comments):
@@ -1169,14 +1196,15 @@ def blocking_marks(comments):
 def posted_items(pr, viewer, earlier):
     """The viewer's comments with the replies in their threads and `earlier`, the finding IDs by
     key, on each comment, the conversation outside threads, and the marks in those comments.
-    A thread whose first comment is in a dismissed review is left out whole, its replies in other
-    reviews included.
+    A thread the viewer started in a review dismissed since is left out whole, its replies in
+    other reviews included.
     """
     reviews, comments, issue_comments = visible_comments(pr)
     dismissed = {r.get("id") for r in reviews if r.get("state") == "DISMISSED"}
-    review_id_of = {c.get("id"): c.get("pull_request_review_id") for c in comments}
+    own_dismissed = {c.get("id") for c in comments if comment_author(c) == viewer
+                     and c.get("pull_request_review_id") in dismissed}
     live = [c for c in comments if c.get("pull_request_review_id") not in dismissed
-            and review_id_of.get(c.get("in_reply_to_id") or c.get("id")) not in dismissed]
+            and c.get("in_reply_to_id") not in own_dismissed]
     standing = [r for r in reviews if r.get("id") not in dismissed]
     review_of = {r.get("id"): r for r in reviews}
     threads = {}
@@ -1213,11 +1241,14 @@ def posted_items(pr, viewer, earlier):
     outside = [{"key": f"review:{r.get('id')}", **spoken(r, viewer)} for r in reviews]
     outside += [{"key": f"issue_comment:{c.get('id')}", **spoken(c, viewer)}
                 for c in issue_comments]
-    own_outside = [(f"review:{r.get('id')}", comment_time(r)) for r in filter(own, standing)]
-    own_outside += [(f"issue_comment:{c.get('id')}", comment_time(c))
+    own_outside = [(f"review:{r.get('id')}", comment_time(r), result_ids(r))
+                   for r in filter(own, standing)]
+    own_outside += [(f"issue_comment:{c.get('id')}", comment_time(c), result_ids(c))
                     for c in filter(own, issue_comments)]
     for item in items:
-        item["backed"] = is_backed(item, own_outside)
+        later = later_outside(item, own_outside)
+        item["backed"] = is_backed(item, later)
+        item["backed_ids"] = sorted({fid for ids in later for fid in ids or []})
     marks = blocking_marks(by_time(filter(own, [*standing, *live, *issue_comments])))
     return items, by_time(entry for entry in outside if entry["text"]), marks
 
@@ -1435,7 +1466,8 @@ def cmd_prior(pr_url, tmp_dir, kind, document, trust=False):
     skip_of = [(i, skipped.get(i["key"], {})) for i in unsettled]
     settled = settled_findings(collected["items"], judged, known_ids(tmp_dir)[1],
                                collected.get("marks", {}))
-    demoted = [f for f in settled if f["state"] == "withdrawn" and not f["backed"]]
+    demoted = [f for f in settled if f["state"] == "withdrawn" and not f["backed"]
+               and f["id"] not in f["backed_ids"]]
     for finding in demoted:
         finding["state"] = "open"
         finding.pop("reason", None)
@@ -2142,7 +2174,10 @@ def replies_differ(replies):
 def cmd_preview(pr_url, path):
     pr = checked_pr(pr_url)
     data = read_post_file(path)
-    if is_draft(data) and data["kind"] == "gate" and data.get("posted"):
+    gate = is_draft(data) and data["kind"] == "gate"
+    if gate and not data.get("posted"):
+        record_earlier_review(pr, path, data)
+    if gate and data.get("posted"):
         view = view_pr(pr, require_open=False)
         text, summary = preview_posted(data, view, False)
         post_text, _ = preview_posted(data, view, True)
@@ -2432,9 +2467,10 @@ def settle_posted_review(pr, path, draft):
     raise Error("the review did not go out: nothing was sent; run the skill again from the start")
 
 
-def settle_earlier_review(pr, path, draft):
-    """Settles the review an interrupted run of this draft created, before anything goes out, and
-    returns its URL when it went out.
+def record_earlier_review(pr, path, draft):
+    """The state node of the review an interrupted run of this draft created, or None with no such
+    review or when it is gone. Records in the draft one that went out, and changes nothing on
+    GitHub.
     """
     review_id = draft.get("review_id")
     if not review_id:
@@ -2445,6 +2481,18 @@ def settle_earlier_review(pr, path, draft):
         if node.get("url"):
             draft["review_url"] = node["url"]
         write_post_file(path, draft)
+    return node
+
+
+def settle_earlier_review(pr, path, draft):
+    """Settles the review an interrupted run of this draft created, before anything goes out, and
+    returns its URL when it went out.
+    """
+    review_id = draft.get("review_id")
+    if not review_id:
+        return None
+    node = record_earlier_review(pr, path, draft)
+    if node and node["state"] != "PENDING":
         return node.get("url") or pr.url
     if node:
         try:

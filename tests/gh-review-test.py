@@ -1365,19 +1365,27 @@ class Prior(PriorBase):
             "id": 6, "user": {"login": "me"}, "pull_request_review_id": 3, "path": "src/a.py",
             "line": 10, "in_reply_to_id": 5, "body": body, "created_at": "2026-01-02T00:00:00Z"})
 
-    def test_a_reply_in_the_thread_of_a_dismissed_review_is_left_out_whole(self):
-        for reviewer in ("me", "rev"):
-            with self.subTest(reviewer=reviewer):
-                gh = self.fake()
-                self.posted(gh, reviewer=reviewer, blocking=True)
-                gh.reviews[0]["state"] = "DISMISSED"
-                self.reply_in_thread_5(gh, "💬 **Major M-1**: Not resolved.\n\n"
-                                           "**Major M-1** · non-blocking")
-                result, batches = self.collect("gate")
-                self.assertEqual(result["items"], 0)
-                self.assertEqual(batches, [])
-                collected = load(os.path.join(self.dir, "posted", "items.jsonl"))
-                self.assertEqual((collected["items"], collected["marks"]), ([], {}))
+    def test_a_thread_the_viewer_started_in_a_dismissed_review_is_left_out_whole(self):
+        gh = self.fake()
+        self.posted(gh, blocking=True)
+        gh.reviews[0]["state"] = "DISMISSED"
+        self.reply_in_thread_5(gh, "💬 **Major M-1**: Not resolved.\n\n"
+                                   "**Major M-1** · non-blocking")
+        result, batches = self.collect("gate")
+        self.assertEqual(result["items"], 0)
+        self.assertEqual(batches, [])
+        collected = load(os.path.join(self.dir, "posted", "items.jsonl"))
+        self.assertEqual((collected["items"], collected["marks"]), ([], {}))
+
+    def test_a_finding_in_a_thread_of_another_authors_dismissed_review_is_kept(self):
+        gh = self.fake()
+        self.posted(gh, reviewer="rev")
+        gh.reviews[0]["state"] = "DISMISSED"
+        self.reply_in_thread_5(gh, "**Major M-1** · blocking\n\nThe lock is dropped too.")
+        _, batches = self.collect("gate")
+        self.assertEqual([i["key"] for i in batches[0]["items"]], ["thread:6"])
+        collected = load(os.path.join(self.dir, "posted", "items.jsonl"))
+        self.assertEqual(collected["marks"], {"M-1": True})
 
     def test_a_reply_in_a_live_thread_stays_a_reply_of_its_item(self):
         gh = self.fake()
@@ -3093,6 +3101,63 @@ class GateReplies(Base):
         self.assertEqual(gh.mutations, [])
         self.assertEqual(mod.cmd_post(URL, path, None)["replies"], 1)
 
+    def interrupted(self):
+        """A draft previewed as BLOCK that holds the review of an interrupted post, its only
+        blocking finding waived since.
+        """
+        gh, path = self.gate([("M-7", "💬 Feedback — still broken"),
+                              ("M-8", "✅ Verified — fixed")])
+        draft = load(path)
+        self.assertEqual(draft["previewed_verdict"], "BLOCK")
+        draft["review_id"] = "R_1"
+        draft["prior"][0]["state"] = "waived"
+        self.save(draft)
+        return gh, path
+
+    def test_the_preview_keeps_the_verdict_of_a_review_an_interrupted_post_sent(self):
+        gh, path = self.interrupted()
+        gh.review_state = "CHANGES_REQUESTED"
+        gh.view = view(state="CLOSED")
+        result, preview = self.preview(path)
+        self.assertEqual((result["verdict"], result["replies"]), ("BLOCK", 1))
+        self.assertIn(mod.LABELS["en"]["review_posted"], preview)
+        saved = load(path)
+        self.assertEqual((saved["previewed_verdict"], saved["posted"], saved["review_url"]),
+                         ("BLOCK", True, f"{URL}#pullrequestreview-1"))
+        self.assertEqual(gh.mutations, [])
+        result = mod.cmd_post(URL, path, None)
+        self.assertEqual((result["resumed"], result["replies"]), (True, 1))
+        self.assertEqual(gh.mutations, [])
+        self.assertEqual(len(gh.posts), 1)
+        self.assertIn("**Major M-8**", gh.posts[0][1]["body"])
+        self.assertNotIn("M-7", gh.posts[0][1]["body"])
+
+    def test_the_preview_judges_anew_a_draft_whose_review_did_not_go_out(self):
+        for name, answers in (("pending", []),
+                              ("gone", [mod.Rejected("gone", {"NOT_FOUND"})])):
+            with self.subTest(name):
+                gh, path = self.interrupted()
+                gh.state_queue = answers
+                result, _ = self.preview(path)
+                self.assertEqual(result["verdict"], "PASS")
+                saved = load(path)
+                self.assertEqual((saved["previewed_verdict"], saved["review_id"]),
+                                 ("PASS", "R_1"))
+                self.assertFalse(saved.get("posted"))
+                self.assertEqual(gh.mutations, [])
+
+    def test_the_preview_is_refused_while_the_state_of_the_review_is_unknown(self):
+        gh, path = self.interrupted()
+        gh.fail_state = True
+        before = read_text(path)
+        preview_path = os.path.join(self.dir, "draft-preview.md")
+        os.remove(preview_path)
+        with self.assertRaisesRegex(mod.Error, "unknown.*nothing was sent"):
+            mod.cmd_preview(URL, path)
+        self.assertEqual(read_text(path), before)
+        self.assertFalse(os.path.exists(preview_path))
+        self.assertEqual(gh.mutations, [])
+
     def test_a_quote_is_one_line_of_at_most_the_limit_with_its_place_in_a_closed_code_span(self):
         limit = mod.QUOTE_LIMIT
         review = {"kind": "review", "id": 9}
@@ -3557,6 +3622,28 @@ class PostedContext(PriorBase):
         hand["issue_comment:8"] = []
         result = self.prior(hand=hand)[0]
         self.assertEqual((result["waived"], result["demoted"]), (["M-1"], []))
+
+    def test_a_verification_reply_backs_only_the_findings_its_headings_name(self):
+        both = ["M-1", "M-2"]
+        for body, waived, demoted in (
+                ("✅ **Major M-1**: Confirmed.\n\n> `a.py:1` As M-2 says.", ["M-1"], ["M-2"]),
+                ("✅ **Major M-1**: Confirmed.\n\n💬 **Major M-2**: Not resolved.", both, []),
+                ("💬 **Major M-9**: Not resolved. M-1 and M-2 are alike.", [], both),
+                ("Dropping both.\n\n✅ **Major M-9**: Confirmed.", both, []),
+                ("`✅ **Major M-9**` is wrong, dropping both.", both, [])):
+            with self.subTest(body=body):
+                gh = self.fake()
+                self.local(gh)
+                gh.reviews.append({"id": 9, "state": "COMMENTED", "user": {"login": "me"},
+                                   "body": "Two problems.",
+                                   "submitted_at": "2026-01-01T00:00:00Z"})
+                self.add_ids("review:9", *both)
+                gh.issue_comments.append({"id": 8, "user": {"login": "me"}, "body": body,
+                                          "created_at": "2026-01-02T00:00:00Z"})
+                result = self.prior(states={fid: {"state": "withdrawn"} for fid in both},
+                                    hand={"issue_comment:8": []})[0]
+                self.assertEqual((result["waived"], result["demoted"], result["open"]),
+                                 (waived, demoted, demoted))
 
     def test_the_context_reaches_the_finding_text_as_a_single_neutral_line(self):
         self.finding()
@@ -4239,6 +4326,16 @@ class Backing(PriorBase):
             gh = self.inline_item()
             self.issue_comment(gh, n)
             self.assertFalse(self.thread_item_backed(), n)
+
+    def test_only_a_later_verification_reply_adds_the_ids_its_headings_name(self):
+        gh = self.inline_item()
+        for n, body in ((1, "✅ **Major M-1**: Confirmed."),
+                        (3, "💬 **Major M-3**: Not resolved.\n\n✅ **Minor mi-2**: Confirmed.")):
+            self.issue_comment(gh, n, body=body)
+        self.assertFalse(self.thread_item_backed())
+        items = load(os.path.join(self.dir, "posted", "items.jsonl"))["items"]
+        self.assertEqual({i["key"]: i["backed_ids"] for i in items}[f"thread:{self.ROOT}"],
+                         ["M-3", "mi-2"])
 
     def test_a_later_comment_of_someone_else_does_not(self):
         gh = self.inline_item()
