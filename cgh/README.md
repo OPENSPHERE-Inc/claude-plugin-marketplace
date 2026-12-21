@@ -472,9 +472,9 @@ The state lives on the pull request, so a later run needs nothing from an earlie
   out anyway counts as posted, and one still pending is deleted.
   - When the state cannot be read, the skill says so and refuses to post the same draft again:
     check the pull request before you run it again.
-  - A `/cgh:gate` draft with verification replies to send is the exception: posting it again
-    reads the review's state first, and sends the replies only when the review went out. When
-    the review did not go out, it sends nothing, and you run the skill again from the start.
+  - A `/cgh:gate` draft is the exception: posting it again reads the review's state first, and
+    sends any verification replies not sent yet only when the review went out. When the review
+    did not go out, it sends nothing, and you run the skill again from the start.
 - `/cgh:gate` sends its review first and then its verification replies, one at a time.
   - Before anything goes out, it refuses to post when a thread a reply answers is no longer on
     the pull request.

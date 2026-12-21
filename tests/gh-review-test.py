@@ -3158,6 +3158,95 @@ class GateReplies(Base):
         self.assertFalse(os.path.exists(preview_path))
         self.assertEqual(gh.mutations, [])
 
+    # Each state a stopped post can leave a gate draft in: posted, whether review_url is recorded,
+    # the state of its review on GitHub, and what preview and post must both take the review for.
+    STOPPED_POSTS = (
+        (False, False, "submitted", "sent"),
+        (False, False, "pending", "unsent"),
+        (False, False, "gone", "unsent"),
+        (False, False, "unknown", "unknown"),
+        (True, False, "submitted", "sent"),
+        (True, False, "pending", "never sent"),
+        (True, False, "gone", "never sent"),
+        (True, False, "unknown", "unknown"),
+        (True, True, "submitted", "sent"),
+    )
+
+    def stopped_post(self, posted, has_url, on_github, reply_left):
+        """A gate draft in a state of STOPPED_POSTS, with one verification reply to send or none,
+        and without the preview files.
+        """
+        gh, path = self.gate([("M-7", "💬 Feedback — still broken")],
+                             M_7={} if reply_left else {"state": "waived"})
+        draft = load(path)
+        draft.update(review_id="R_1", posted=posted)
+        if has_url:
+            draft["review_url"] = f"{URL}#pullrequestreview-1"
+        self.save(draft)
+        for preview in self.preview_files():
+            os.remove(preview)
+        gh.review_state = "CHANGES_REQUESTED" if on_github == "submitted" else "PENDING"
+        gh.fail_state = on_github == "unknown"
+        return gh, path
+
+    def preview_files(self):
+        paths = [os.path.join(self.dir, name) for name in ("draft-preview.md", "draft-post.md")]
+        return [path for path in paths if os.path.exists(path)]
+
+    def taken_for(self, gh, on_github, command, *args):
+        """What a preview or a post takes the review for, with the error that refused it, if any."""
+        gh.state_queue = [mod.Rejected("gone", {"NOT_FOUND"})] if on_github == "gone" else []
+        try:
+            result = command(URL, *args)
+        except mod.Error as e:
+            refusals = {"did not go out": "never sent", "unknown": "unknown"}
+            if command is mod.cmd_post:
+                refusals["already posted"] = "sent"
+            kinds = [kind for text, kind in refusals.items() if text in str(e)]
+            if len(kinds) != 1:
+                raise
+            return kinds[0], str(e)
+        if command is mod.cmd_post:
+            return "sent" if result.get("resumed") else "unsent", None
+        shown = mod.LABELS["en"]["review_posted"] in read_text(result["preview_path"])
+        return "sent" if shown else "unsent", None
+
+    def assert_post_takes_it_for(self, expected, gh, path, on_github, reply_left):
+        before = read_text(path)
+        self.assertEqual(self.taken_for(gh, on_github, mod.cmd_post, path, None)[0], expected)
+        self.assertEqual(
+            (len(gh.named("submitPullRequestReview")), len(gh.posts),
+             len(gh.named("deletePullRequestReview"))),
+            (expected == "unsent", reply_left and expected in ("sent", "unsent"),
+             on_github == "pending"))
+        if expected == "sent":
+            self.assertEqual(load(path).get("review_url"), f"{URL}#pullrequestreview-1")
+        if expected == "unknown":
+            self.assertEqual(read_text(path), before)
+
+    def test_preview_and_post_take_the_review_of_a_stopped_post_for_the_same(self):
+        for posted, has_url, on_github, expected in self.STOPPED_POSTS:
+            for reply_left in (True, False):
+                with self.subTest(posted=posted, has_url=has_url, on_github=on_github,
+                                  reply_left=reply_left):
+                    state = (posted, has_url, on_github, reply_left)
+                    gh, path = self.stopped_post(*state)
+                    self.assert_post_takes_it_for(expected, gh, path, on_github, reply_left)
+
+                    gh, path = self.stopped_post(*state)
+                    before = read_text(path)
+                    taken, error = self.taken_for(gh, on_github, mod.cmd_preview, path)
+                    self.assertEqual(taken, expected)
+                    self.assertEqual(gh.mutations, [])
+                    if expected == "sent":
+                        self.assertEqual(load(path).get("review_url"),
+                                         f"{URL}#pullrequestreview-1")
+                    if error:
+                        self.assertEqual((read_text(path), self.preview_files()), (before, []))
+                        self.assertEqual("discard its pending review on GitHub" in error,
+                                         on_github == "pending")
+                    self.assert_post_takes_it_for(expected, gh, path, on_github, reply_left)
+
     def test_a_quote_is_one_line_of_at_most_the_limit_with_its_place_in_a_closed_code_span(self):
         limit = mod.QUOTE_LIMIT
         review = {"kind": "review", "id": 9}

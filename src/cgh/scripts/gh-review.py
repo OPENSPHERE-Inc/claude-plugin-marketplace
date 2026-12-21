@@ -232,12 +232,16 @@ replies post would send follow under Replies, the count of those selected printe
 post_differs also holds an earlier finding whose reply goes out in other wording. Once post has
 recorded reply records, the replies shown, counted, checked for blocking marks, and named in
 post_differs are those of the reply records not sent yet, with their selection and wording. A gate
-draft whose review counts as posted is previewed even when the pull request is closed, as only
-those replies, with previewed_verdict kept: it prints that verdict as verdict, own_pr,
-comment_lang, and replies, post_differs holds only replies, and it is refused, with nothing
-written, when a reply still to go out would show a blocking mark. The state of the review a gate
-draft holds from an interrupted post is read first: one that went out makes the draft count as
-posted from then on, and with the state unknown the preview is refused with nothing written.
+draft whose review went out is previewed even when the pull request is closed, as only those
+replies, with previewed_verdict kept: it prints that verdict as verdict, own_pr, comment_lang, and
+replies, post_differs holds only replies, and it is refused, with neither preview file written,
+when a reply still to go out would show a blocking mark.
+Only review_url shows that a gate draft's review went out. The state of a review the draft holds
+without it, as an interrupted post leaves one, is read first, whether or not the draft is marked
+posted, and nothing changes on GitHub: one that went out is recorded, and the draft counts as
+posted from then on, and one pending or gone leaves a draft not marked posted to be previewed as
+not sent yet. The preview is refused with nothing written when the state is unknown, or when the
+draft is marked posted and the review is pending or gone, since post sends nothing from it.
 
 post: sends it. A review needs its wording and its head unchanged, is sent as one pending
 review, and cannot be sent twice. Before anything goes out, it is refused as preview refuses a
@@ -247,8 +251,9 @@ BLOCK when a selected finding or an earlier finding still open is blocking, or t
 merge conflicts. When a call fails, the review's state decides:
 one that
 went out anyway counts as posted, one still pending is deleted, and with the state
-unknown the review counts as posted, so that a rerun cannot send it twice. The draft records the
-review once it is created. A rerun of a draft that still holds one reads its state first: one that
+unknown the draft is marked posted with no review_url, so that a rerun cannot send the review
+twice. The draft records the review once it is created. A rerun of a draft that still holds one
+reads its state first: one that
 went out counts as posted, one pending is deleted, one gone is forgotten, and with the state unknown
 nothing goes out. Unsent replies need comment_lang, which wording records. A reply to a
 review or an issue comment goes out as an issue comment that mentions its author, unless the
@@ -266,12 +271,14 @@ goes out, it is refused when a reply's comment is not on the pull request or its
 limit. The draft records the review's URL as review_url, and then the replies as reply records,
 marked as a replies file's are, each with body in the preview's wording and, when it differs,
 post_body in the wording that goes out. When the review went out and a reply did not, it exits 1
-naming the review. A rerun of a posted draft with replies still to send sends only those, to an
-open or closed pull request; when a failed call left the review's state unknown, it reads that
-state first and sends nothing unless the review went out, deleting one still pending. A rerun that
-finds the review of an earlier run went out sends the replies too. Either refuses, with nothing
-sent, when a reply still to go out would show a blocking mark, previewed or posted, and prints
-review_url, replies, reply_urls, and resumed; with no reply left, it is refused.
+naming the review. A rerun of a gate draft marked posted with no review_url reads the review's
+state first, whether or not a reply is left: it records the URL of one that went out, and
+otherwise sends nothing, deleting one still pending. A rerun of a posted draft with replies still
+to send sends only those, to an open or closed pull request. A rerun that finds the review of an
+earlier run went out sends the replies too. Either refuses, with nothing sent, when a reply still
+to go out would show a blocking mark, previewed or posted, and prints review_url, replies,
+reply_urls, and resumed; with no reply left, a draft whose review went out is refused as already
+posted.
 
 post then reads back what it sent: a reply's body, author, and thread, or a review's state, body,
 and number of comments. A difference, or a failure to read, exits 1 and names the URL, with what
@@ -2189,8 +2196,8 @@ def cmd_preview(pr_url, path):
     pr = checked_pr(pr_url)
     data = read_post_file(path)
     gate = is_draft(data) and data["kind"] == "gate"
-    if gate and not data.get("posted"):
-        record_earlier_review(pr, path, data)
+    if gate:
+        settle_previewed_review(pr, path, data)
     if gate and data.get("posted"):
         view = view_pr(pr, require_open=False)
         text, summary = preview_posted(data, view, False)
@@ -2457,19 +2464,32 @@ def earlier_review_state(pr, review_id):
     return node
 
 
+def settle_previewed_review(pr, path, draft):
+    """Before a gate draft is previewed, reads the state of a review that the draft holds without
+    its URL: records one that went out, and refuses a draft marked posted whose review did not,
+    since post sends nothing from it. Changes nothing on GitHub.
+    """
+    if draft.get("review_url") or not draft.get("review_id"):
+        return
+    marked_posted = draft.get("posted")
+    node = record_earlier_review(pr, path, draft)
+    if not marked_posted or (node and node["state"] != "PENDING"):
+        return
+    discard = "discard its pending review on GitHub and " if node else ""
+    raise Error(f"the review did not go out: nothing was previewed; {discard}run the skill again "
+                "from the start")
+
+
 def settle_posted_review(pr, path, draft):
-    """Before the replies of a posted draft go out, reads the state of a review that the draft
-    holds without its URL, as a failed call leaves one whose state was unknown: records the URL of
-    one that went out, and otherwise deletes one still pending and refuses.
+    """Before post does anything else with a gate draft marked posted, reads the state of a review
+    that the draft holds without its URL, as a failed call leaves one whose state was unknown:
+    records the URL of one that went out, and otherwise deletes one still pending and refuses.
     """
     review_id = draft.get("review_id")
     if draft.get("review_url") or not review_id:
         return
-    node = earlier_review_state(pr, review_id)
+    node = record_earlier_review(pr, path, draft)
     if node and node["state"] != "PENDING":
-        if node.get("url"):
-            draft["review_url"] = node["url"]
-            write_post_file(path, draft)
         return
     if node:
         try:
@@ -2591,8 +2611,9 @@ def post_review(pr, path, draft):
     if (draft.get("url") or "").casefold() != pr.url.casefold():
         raise Error(f"{path} is not a draft of {pr.url}")
     if draft.get("posted"):
-        if replies_left(draft):
+        if draft["kind"] == "gate":
             settle_posted_review(pr, path, draft)
+        if replies_left(draft):
             return resume_replies(pr, path, draft, view_pr(pr, require_open=False)["viewer"])
         raise Error("this review was already posted")
     earlier = settle_earlier_review(pr, path, draft)
