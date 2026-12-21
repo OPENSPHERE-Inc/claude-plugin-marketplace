@@ -2880,7 +2880,7 @@ class GateReplies(Base):
                 self.assertEqual((gh.mutations, gh.posts, read_text(path)), ([], [], before))
 
     def test_a_failed_reply_leaves_nothing_posted_and_a_rerun_sends_all_of_it(self):
-        for error, lands in ((mod.Rejected("reply refused", {"UNPROCESSABLE"}), False),
+        for error, lands in ((mod.Rejected("reply refused"), False),
                              (mod.Error("reply refused"), True)):
             with self.subTest(lands=lands):
                 gh, path = self.gate([("M-7", "💬 Feedback — still broken")])
@@ -4504,6 +4504,8 @@ class CreviewContract(PriorBase):
 
 
 class PostFailure(Base):
+    NOT_FOUND = ('{"data": {"node": null}}', mod.Rejected("gone"))
+
     def posting(self, **attributes):
         gh = self.fake()
         gh.fail_submit = True
@@ -4527,12 +4529,14 @@ class PostFailure(Base):
             self.preview_and_post(path)
         self.assertEqual(load(path)["review_id"], "R_1")
 
-    def test_a_review_gone_after_a_failure_is_forgotten(self):
-        gh, path = self.posting(state_queue=[mod.Rejected("gone", {"NOT_FOUND"})])
-        with self.assertRaisesRegex(mod.Error, "submit refused.*nothing was posted"):
-            self.preview_and_post(path)
-        self.assertEqual(gh.named("deletePullRequestReview"), [])
-        self.assertNotIn("review_id", load(path))
+    def test_a_review_not_found_after_a_failure_leaves_the_outcome_unknown(self):
+        for answer in self.NOT_FOUND:
+            with self.subTest(answer=answer):
+                gh, path = self.posting(state_queue=[answer])
+                with self.assertRaisesRegex(mod.Error, "submit refused.*unknown.*check"):
+                    self.preview_and_post(path)
+                self.assertEqual(gh.named("deletePullRequestReview"), [])
+                self.assertEqual(load(path)["review_id"], "R_1")
 
     def test_an_unknown_outcome_refuses_a_second_post(self):
         gh, path = self.posting(fail_state=True)
@@ -4603,13 +4607,26 @@ class PostFailure(Base):
         self.assertEqual(gh.named("deletePullRequestReview"), [{"pullRequestReviewId": "R_1"}])
         self.assertEqual(len(gh.named("submitPullRequestReview")), 1)
 
-    def test_a_rerun_goes_on_when_the_review_is_gone(self):
-        for answer in ('{"data": {"node": null}}', mod.Rejected("gone", {"NOT_FOUND"})):
-            gh, path = self.interrupted()
-            gh.state_queue = [answer]
-            mod.cmd_post(URL, path, None)
-            self.assertEqual(gh.named("deletePullRequestReview"), [])
-            self.assertEqual(len(gh.named("submitPullRequestReview")), 1)
+    def test_a_rerun_sends_nothing_when_the_review_is_not_found(self):
+        for answer in self.NOT_FOUND:
+            with self.subTest(answer=answer):
+                gh, path = self.interrupted()
+                gh.state_queue, before = [answer], read_text(path)
+                with self.assertRaisesRegex(mod.Error, "unknown.*run the skill again"):
+                    mod.cmd_post(URL, path, None)
+                self.assertEqual((gh.mutations, read_text(path)), ([], before))
+
+    def test_a_submitted_review_that_a_rerun_does_not_find_is_not_sent_again(self):
+        gh, path = self.posting(fail_submit=False,
+                                state_queue=[mod.Error("state refused"), *self.NOT_FOUND])
+        with self.assertRaisesRegex(mod.Error, "went out but could not be read back"):
+            self.preview_and_post(path)
+        self.assertEqual(load(path)["review_id"], "R_1")
+        sent, before = list(gh.mutations), read_text(path)
+        for error in ("unknown", "unknown", "already posted.*pullrequestreview-1"):
+            with self.assertRaisesRegex(mod.Error, error):
+                mod.cmd_post(URL, path, None)
+            self.assertEqual((gh.mutations, read_text(path)), (sent, before))
 
     def test_a_rerun_sends_nothing_when_the_state_cannot_be_read(self):
         for attributes in ({"fail_state": True}, {"state_answer": "not json"},
@@ -4621,20 +4638,6 @@ class PostFailure(Base):
                 mod.cmd_post(URL, path, None)
             self.assertEqual(gh.mutations, [])
             self.assertEqual(load(path)["review_id"], "R_1")
-
-    def test_a_rerun_sends_nothing_on_a_refusal_other_than_not_found(self):
-        for types in ({"UNPROCESSABLE"}, {"NOT_FOUND", "UNPROCESSABLE"}, set()):
-            gh, path = self.interrupted()
-            gh.state_queue = [mod.Rejected("refused", types)]
-            with self.assertRaisesRegex(mod.Error, "unknown"):
-                mod.cmd_post(URL, path, None)
-            self.assertEqual(gh.mutations, [])
-            self.assertEqual(load(path)["review_id"], "R_1")
-
-    def test_a_rejection_keeps_the_error_types(self):
-        error = mod.Error("failed")
-        error.stdout = json.dumps({"errors": [{"type": "NOT_FOUND"}]})
-        self.assertEqual(mod.rejection(error).types, {"NOT_FOUND"})
 
     def test_a_rerun_stops_when_the_pending_review_cannot_be_deleted(self):
         gh, path = self.interrupted()

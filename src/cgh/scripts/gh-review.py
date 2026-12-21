@@ -242,11 +242,11 @@ picks, and gives BLOCK when a selected finding or an earlier finding still open 
 pull request has merge conflicts. Before the pending review is created, a draft with a text past
 the limit, or a reply whose thread is not on the pull request, is refused. The draft records the
 pending review as review_id. When a call after that fails, and when a rerun finds review_id, the
-review's state on GitHub decides: one that went out counts as posted, one pending is deleted, and
-one gone is forgotten. After the last two, nothing went out, review_id is dropped, and a rerun
-sends the whole review. When the state cannot be read or the pending review cannot be deleted, the
-error says that the outcome is unknown, and to check the pull request and start over. A draft whose
-review went out is refused as already posted.
+review's state on GitHub decides: one that went out counts as posted, and one pending is deleted.
+After a deletion, nothing went out, review_id is dropped, and a rerun sends the whole review. When
+the state cannot be read, as when GitHub does not find the review, or the pending review cannot be
+deleted, the error says that the outcome is unknown, and to check the pull request and start over.
+A draft whose review went out is refused as already posted.
 
 A replies file goes out one reply at a time and needs comment_lang, which wording records. A reply
 to a review or an issue comment goes out as an issue comment that mentions its author, unless the
@@ -534,10 +534,6 @@ class Error(Exception):
 class Rejected(Error):
     """GitHub refused what a GraphQL call asked for, so the call changed nothing."""
 
-    def __init__(self, message, types=()):
-        super().__init__(message)
-        self.types = set(types)
-
 
 def executable(name):
     # Windows looks a bare program name up in the working directory before PATH.
@@ -641,7 +637,7 @@ def rejection(error):
         types = {entry["type"] for entry in json.loads(error.stdout)["errors"]}
     except (ValueError, KeyError, TypeError):
         return None
-    return Rejected(str(error), types) if types and not types & CALLER_ERRORS else None
+    return Rejected(str(error)) if types and not types & CALLER_ERRORS else None
 
 
 def graphql(pr, query, **variables):
@@ -2376,23 +2372,18 @@ def add_thread(pr, review_id, finding, draft, as_file):
 
 
 def settle_review(pr, path, draft):
-    """What came of the review the draft records: its URL when it went out, or None when nothing
-    of it did, with a pending one deleted and the record dropped. Raises when neither is sure.
+    """What came of the review the draft records: its URL when it went out, or None when it was
+    pending, now deleted and dropped from the draft. Raises when neither is sure, as when GitHub
+    does not find it.
     """
     review_id = draft["review_id"]
     try:
-        try:
-            node = graphql(pr, REVIEW_STATE, id=review_id)["node"]
-        except Rejected as e:
-            if e.types != {"NOT_FOUND"}:
-                raise
-            node = None
-        if node is not None and not node.get("state"):
+        node = graphql(pr, REVIEW_STATE, id=review_id)["node"] or {}
+        if not node.get("state"):
             raise Error("GitHub did not report its state")
-        if node and node["state"] != "PENDING":
+        if node["state"] != "PENDING":
             return node.get("url") or pr.url
-        if node:
-            graphql(pr, DELETE_REVIEW, input={"pullRequestReviewId": review_id})
+        graphql(pr, DELETE_REVIEW, input={"pullRequestReviewId": review_id})
         del draft["review_id"]
         write_post_file(path, draft)
     except Exception as e:
