@@ -164,8 +164,7 @@ RECORD_LISTS = {
     "comments.jsonl": (("review_comments", "review_comment"), ("reviews", "review"),
                        ("issue_comments", "issue_comment")),
     "fix-commits.jsonl": (("commits", "commit"),),
-    "draft.jsonl": (("findings", "finding"), ("prior", "prior"), ("waived", "waived"),
-                    ("replies", "reply")),
+    "draft.jsonl": (("findings", "finding"), ("prior", "prior"), ("waived", "waived")),
     "replies.jsonl": (("replies", "reply"),),
     "r.jsonl": (("replies", "reply"),),
 }
@@ -239,9 +238,11 @@ class FakeGitHub:
         self.objects = {}
         self.fail_threads = set()
         self.thread_error = mod.Rejected("thread refused")
+        self.reply_error = None
+        self.reply_lands = False
         self.post_failures = []
         self.read_back = {}
-        self.thread_count = 0
+        self.comment_count = 0
         self.submitted = {}
         self.threads = []
         self.state_answer = None
@@ -253,7 +254,7 @@ class FakeGitHub:
         self.git = {}
         self.remote_url = "https://github.com/acme/app.git"
         self.remotes = None
-        self.fail_add = False
+        self.fail_add = None
         self.state_queue = []
         self.ssh_config = ""
         self.compare_status = {}
@@ -338,7 +339,7 @@ class FakeGitHub:
         query, variables = body["query"], body.get("variables", {})
         if "mutation" not in query:
             if "reviewThreads" in query:
-                return self.review_threads(variables.get("cursor"))
+                return self.review_threads(query, variables.get("cursor"))
             if "timelineItems" in query:
                 return self.timeline(query)
             if "node(" not in query:
@@ -358,19 +359,27 @@ class FakeGitHub:
             return json.dumps({"data": {"node": {
                 "state": self.review_state, "url": f"{URL}#pullrequestreview-1",
                 "body": self.submitted.get("body"),
-                "comments": {"totalCount": self.thread_count}, **self.read_back}}})
+                "comments": {"totalCount": self.comment_count}, **self.read_back}}})
         self.mutations.append((query, variables))
         input_ = variables["input"]
         if "addPullRequestReview(" in query:
             if self.fail_add:
-                raise mod.Error("add refused")
+                raise self.fail_add
+            self.comment_count, self.review_state = 0, "PENDING"
             return json.dumps({"data": {"addPullRequestReview": {
                 "pullRequestReview": {"id": "R_1"}}}})
+        if "addPullRequestReviewThreadReply" in query:
+            if self.reply_lands or not self.reply_error:
+                self.comment_count += 1
+            if self.reply_error:
+                raise self.reply_error
+            return json.dumps({"data": {"addPullRequestReviewThreadReply": {
+                "comment": {"id": "C"}}}})
         if "addPullRequestReviewThread" in query:
             key = (input_["path"], input_.get("subjectType"))
             if key in self.fail_threads:
                 raise self.thread_error
-            self.thread_count += 1
+            self.comment_count += 1
             return json.dumps({"data": {"addPullRequestReviewThread": {"thread": {"id": "T"}}}})
         if "submitPullRequestReview" in query:
             submitted = {"COMMENT": "COMMENTED",
@@ -390,6 +399,11 @@ class FakeGitHub:
     def named(self, name):
         return [v["input"] for q, v in self.mutations if name + "(" in q]
 
+    def replies(self):
+        """The body of each reply added to a review, by the node ID of its thread."""
+        return {r["pullRequestReviewThreadId"]: r["body"]
+                for r in self.named("addPullRequestReviewThreadReply")}
+
     def timeline(self, query):
         """Answers the base_events of the item types the query asks for. An event is a createdAt of
         a BASE_REF_CHANGED_EVENT or an (item type, createdAt) pair, and its node has createdAt only
@@ -407,11 +421,15 @@ class FakeGitHub:
         return json.dumps({"data": {"repository": {"pullRequest": {"timelineItems": {
             "nodes": nodes, "pageInfo": {"hasNextPage": self.more_base_events}}}}}})
 
-    def review_threads(self, cursor):
-        """Answers two threads a page, from `threads`, a list of (isResolved, first comment ID)."""
+    def review_threads(self, query, cursor):
+        """Answers two threads a page, from `threads`, a list of (isResolved, comment ID, ...), each
+        with the node ID T_<its first comment ID> and as many comments as the query asks for.
+        """
         start = int(cursor or 0)
-        nodes = [{"isResolved": resolved, "comments": {"nodes": [{"databaseId": first}]}}
-                 for resolved, first in self.threads[start:start + 2]]
+        asked = int(re.search(r"comments\(first: ([0-9]+)\)", query).group(1))
+        nodes = [{"id": f"T_{comments[0]}", "isResolved": resolved,
+                  "comments": {"nodes": [{"databaseId": cid} for cid in comments[:asked]]}}
+                 for resolved, *comments in self.threads[start:start + 2]]
         return json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
             "nodes": nodes, "pageInfo": {"hasNextPage": start + 2 < len(self.threads),
                                          "endCursor": str(start + 2)}}}}}})
@@ -477,6 +495,10 @@ class Base(unittest.TestCase):
         result = mod.cmd_preview(URL, path)
         with open(result["preview_path"], encoding="utf-8") as f:
             return result, f.read()
+
+    def preview_and_post(self, path, commits=None):
+        mod.cmd_preview(URL, path)
+        return mod.cmd_post(URL, path, commits)
 
 
 class Parsing(Base):
@@ -692,7 +714,7 @@ class ReviewPosting(Base):
     def test_request_changes_with_major(self):
         gh = self.fake()
         self.draft()
-        result = mod.cmd_post(URL, os.path.join(self.dir, "draft.jsonl"), None)
+        result = self.preview_and_post(os.path.join(self.dir, "draft.jsonl"))
         self.assertEqual(result["event"], "REQUEST_CHANGES")
         self.assertEqual(gh.named("submitPullRequestReview")[0]["event"], "REQUEST_CHANGES")
         add = gh.named("addPullRequestReview")[0]
@@ -716,7 +738,7 @@ class ReviewPosting(Base):
         _, draft = self.draft()
         for f in draft["findings"]:
             f["selected"] = f["id"] == "mi-1"
-        result = mod.cmd_post(URL, self.save(draft), None)
+        result = self.preview_and_post(self.save(draft))
         self.assertEqual(result["event"], "COMMENT")
         self.assertEqual(gh.named("submitPullRequestReview")[0]["event"], "COMMENT")
 
@@ -728,7 +750,7 @@ class ReviewPosting(Base):
         _, draft = self.draft()
         for f in draft["findings"]:
             f["selected"] = f["id"] == "I-1"
-        result = mod.cmd_post(URL, self.save(draft), None)
+        result = self.preview_and_post(self.save(draft))
         self.assertEqual(result["event"], "COMMENT")
         self.assertIn("**Info I-1**", gh.named("submitPullRequestReview")[0]["body"])
 
@@ -737,7 +759,7 @@ class ReviewPosting(Base):
         _, draft = self.draft()
         for f in draft["findings"]:
             f["selected"] = f["id"] == "M-2"
-        mod.cmd_post(URL, self.save(draft), None)
+        self.preview_and_post(self.save(draft))
         body = gh.named("submitPullRequestReview")[0]["body"]
         self.assertIn("**Major M-2** `docs/other.md:3`", body)
         self.assertEqual(gh.named("addPullRequestReviewThread"), [])
@@ -782,12 +804,12 @@ class ReviewPosting(Base):
         gh = self.fake()
         gh.fail_threads = {("src/a.py", "LINE")}
         self.draft()
-        result = mod.cmd_post(URL, os.path.join(self.dir, "draft.jsonl"), None)
+        result = self.preview_and_post(os.path.join(self.dir, "draft.jsonl"))
         self.assertEqual(result["fallbacks"], ["C-1"])
         gh2 = self.fake()
         gh2.fail_threads = {("src/a.py", "LINE"), ("src/a.py", "FILE")}
         self.draft()
-        mod.cmd_post(URL, os.path.join(self.dir, "draft.jsonl"), None)
+        self.preview_and_post(os.path.join(self.dir, "draft.jsonl"))
         self.assertIn("**Critical C-1**", gh2.named("submitPullRequestReview")[0]["body"])
 
     def test_a_failure_other_than_a_refusal_moves_no_finding(self):
@@ -797,7 +819,7 @@ class ReviewPosting(Base):
         self.draft()
         path = os.path.join(self.dir, "draft.jsonl")
         with self.assertRaisesRegex(mod.Error, "the response was lost"):
-            mod.cmd_post(URL, path, None)
+            self.preview_and_post(path)
         self.assertEqual([t["subjectType"] for t in gh.named("addPullRequestReviewThread")],
                          ["LINE"])
         self.assertEqual(gh.named("submitPullRequestReview"), [])
@@ -811,7 +833,7 @@ class ReviewPosting(Base):
         for f in draft["findings"]:
             f["selected"] = f["id"] == "M-1"
         with self.assertRaisesRegex(mod.Error, "the response was lost"):
-            mod.cmd_post(URL, self.save(draft), None)
+            self.preview_and_post(self.save(draft))
         self.assertEqual(gh.named("submitPullRequestReview"), [])
 
     def test_a_rate_limit_moves_no_finding(self):
@@ -820,7 +842,7 @@ class ReviewPosting(Base):
         gh.thread_error = failed_gh({"errors": [{"type": "RATE_LIMITED"}]})
         self.draft()
         with self.assertRaisesRegex(mod.Error, "gh failed"):
-            mod.cmd_post(URL, os.path.join(self.dir, "draft.jsonl"), None)
+            self.preview_and_post(os.path.join(self.dir, "draft.jsonl"))
         self.assertEqual(gh.named("submitPullRequestReview"), [])
         self.assertEqual(gh.named("deletePullRequestReview"), [{"pullRequestReviewId": "R_1"}])
 
@@ -829,16 +851,86 @@ class ReviewPosting(Base):
         gh.fail_submit = True
         self.draft()
         with self.assertRaises(mod.Error):
-            mod.cmd_post(URL, os.path.join(self.dir, "draft.jsonl"), None)
+            self.preview_and_post(os.path.join(self.dir, "draft.jsonl"))
         self.assertEqual(gh.named("deletePullRequestReview"), [{"pullRequestReviewId": "R_1"}])
 
     def test_a_second_post_is_refused(self):
         self.fake()
         self.draft()
         path = os.path.join(self.dir, "draft.jsonl")
-        mod.cmd_post(URL, path, None)
+        self.preview_and_post(path)
         with self.assertRaisesRegex(mod.Error, "already"):
             mod.cmd_post(URL, path, None)
+
+
+class PreviewedContent(Base):
+    """post sends only what the last preview showed."""
+
+    def files(self):
+        """A draft of each kind and a replies file, never previewed, each with its name, GitHub,
+        and an edit that changes what goes out.
+        """
+        for kind in ("gate", "review"):
+            gh = self.fake()
+            self.draft(kind)
+            yield kind, gh, os.path.join(self.dir, "draft.jsonl"), (
+                lambda data: data["findings"][0].update(post_text="Edited."))
+        yield "replies", self.fake(), self.reply_file(
+            {"kind": "issue", "target_id": None, "body": "a"}), (
+            lambda data: data["replies"][0].update(body="b"))
+
+    def assert_not_previewed(self, gh, path):
+        before = read_text(path)
+        with self.assertRaisesRegex(mod.Error, "last preview showed: preview it again"):
+            mod.cmd_post(URL, path, None)
+        self.assertEqual((gh.mutations, gh.posts, read_text(path)), ([], [], before))
+
+    def test_a_file_never_previewed_or_edited_since_its_preview_is_refused(self):
+        for name, gh, path, edit in self.files():
+            with self.subTest(name):
+                self.assert_not_previewed(gh, path)
+                self.preview(path)
+                data = load(path)
+                edit(data)
+                self.save(data, os.path.basename(path))
+                self.assert_not_previewed(gh, path)
+                self.preview(path)
+                mod.cmd_post(URL, path, None)
+                self.assertTrue(gh.mutations or gh.posts)
+
+    def test_an_edit_whose_preview_failed_is_refused(self):
+        for name, gh, path, edit in self.files():
+            with self.subTest(name):
+                self.preview(path)
+                data = load(path)
+                edit(data)
+                self.save(data, os.path.basename(path))
+                gh.remote_url = "https://github.com/other/app.git"
+                with self.assertRaisesRegex(mod.Error, "not a remote"):
+                    mod.cmd_preview(URL, path)
+                gh.remote_url = "https://github.com/acme/app.git"
+                self.assert_not_previewed(gh, path)
+
+    def test_a_conflict_found_after_the_preview_stops_the_post_of_a_block_as_well(self):
+        gh = self.fake()
+        self.draft("gate")
+        path = os.path.join(self.dir, "draft.jsonl")
+        self.assertEqual(self.preview(path)[0]["verdict"], "BLOCK")
+        gh.view = view(mergeable="CONFLICTING")
+        self.assert_not_previewed(gh, path)
+
+    def test_a_draft_whose_post_has_started_is_not_previewed(self):
+        for kind in ("gate", "review"):
+            with self.subTest(kind):
+                gh = self.fake()
+                _, draft = self.draft(kind)
+                path = self.save({**draft, "review_id": "R_1"})
+                before = read_text(path)
+                with self.assertRaisesRegex(mod.Error, f"already started: check {URL} and run the "
+                                                       "skill again from the start"):
+                    mod.cmd_preview(URL, path)
+                self.assertEqual((gh.mutations, read_text(path)), ([], before))
+                self.assertEqual(glob.glob(os.path.join(self.dir, "draft-*.md")), [])
 
 
 def prior_doc_text(entries):
@@ -892,7 +984,6 @@ class Gate(Base):
         self.assertIn("## Merge gate: No blocking findings\n",
                       read_text(result["post_preview_path"]))
         self.assertEqual(result["post_differs"], [])
-        self.assertEqual(load(path)["previewed_verdict"], "PASS")
         post = mod.cmd_post(URL, path, None)
         self.assertEqual((post["verdict"], post["event"]), ("PASS", "COMMENT"))
         body = gh.named("submitPullRequestReview")[0]["body"]
@@ -914,7 +1005,7 @@ class Gate(Base):
         posted = read_text(result["post_preview_path"])
         self.assertIn("**Merge gate: No blocking findings**", posted)
         self.assertIn("## Merge gate: No blocking findings\n", posted)
-        self.assertEqual(result["post_differs"], ["verdict_labels"])
+        self.assertEqual(result["post_differs"], ["body"])
         self.assertEqual(mod.cmd_post(URL, path, None)["verdict"], "PASS")
         body = gh.named("submitPullRequestReview")[0]["body"]
         self.assertTrue(body.startswith("## Merge gate: No blocking findings\n"))
@@ -970,13 +1061,6 @@ class Gate(Base):
         post = mod.cmd_post(URL, path, None)
         self.assertEqual((post["verdict"], post["event"]), ("PASS", "COMMENT"))
         self.assertIn("PASS", gh.named("submitPullRequestReview")[0]["body"])
-
-    def test_a_draft_never_previewed_is_refused(self):
-        gh = self.fake()
-        self.draft("gate", "en")
-        with self.assertRaisesRegex(mod.Error, "no preview was made.*preview it again"):
-            mod.cmd_post(URL, os.path.join(self.dir, "draft.jsonl"), None)
-        self.assertEqual(gh.mutations, [])
 
     def test_block_on_major(self):
         gh, path = self.gate_draft(selected=("M-1",))
@@ -1069,7 +1153,7 @@ class Gate(Base):
         gh = self.fake()
         _, draft = self.draft("review", "en")
         self.assertTrue(all("blocking" not in f for f in draft["findings"]))
-        mod.cmd_post(URL, os.path.join(self.dir, "draft.jsonl"), None)
+        self.preview_and_post(os.path.join(self.dir, "draft.jsonl"))
         self.assertTrue(gh.mutations)
         self.assertFalse(any("blocking" in json.dumps(c) for c in gh.mutations))
 
@@ -1146,9 +1230,8 @@ class Gate(Base):
         gh, path = self.gate_draft()
         result, _ = self.preview(path)
         self.assertEqual(result["verdict"], "PASS")
-        self.assertEqual(load(path)["previewed_verdict"], "PASS")
         gh.view = view(mergeable="CONFLICTING")
-        with self.assertRaisesRegex(mod.Error, "preview"):
+        with self.assertRaisesRegex(mod.Error, "preview it again"):
             mod.cmd_post(URL, path, None)
         self.assertEqual(gh.mutations, [])
         self.assertEqual(self.preview(path)[0]["verdict"], "BLOCK")
@@ -1190,10 +1273,8 @@ class Gate(Base):
         result = mod.cmd_post(URL, path, None)
         self.assertEqual(result["verdict"], "BLOCK")
         body = gh.named("submitPullRequestReview")[0]["body"]
-        self.assertIn("- 💬 **M-7** · blocking: not resolved\n", body)
-        self.assertIn("- ✅ **M-8** · blocking: resolved", body)
-        self.assertNotIn("still broken", body)
-        self.assertNotIn("fixed", body)
+        self.assertIn("- 💬 **M-7** · blocking: not resolved — still broken\n", body)
+        self.assertIn("- ✅ **M-8** · blocking: resolved — fixed", body)
 
     def test_prior_without_verification_stays_open(self):
         _, path = self.gate_draft([("M-7", None)])
@@ -1580,7 +1661,8 @@ class Prior(PriorBase):
 
     def test_stray_backticks_in_notes_do_not_hide_the_result_lines_between_them(self):
         draft = {"lang": "en", "head_sha": HEAD, "findings": [], "prior": [
-            {"id": f"M-{n}", "state": "open", "blocking": True, "note": note}
+            {"id": f"M-{n}", "state": "open", "blocking": True, "checked": True, "note": note,
+             "target": None}
             for n, note in enumerate(("uses `a", "still `b", "ok"), 1)]}
         plan = {"verdict": "BLOCK", "label": "BLOCK", "conflict": False, "selected": []}
         body = mod.review_body(draft, plan, [], False)
@@ -1600,7 +1682,8 @@ class Prior(PriorBase):
                                          {"mi-1": blocking})
                 for state in ("open", "verified", "waived"):
                     draft = {"lang": lang, "head_sha": HEAD, "findings": [], "prior": [
-                        {"id": "M-1", "state": state, "blocking": blocking, "note": "n"}]}
+                        {"id": "M-1", "state": state, "blocking": blocking, "checked": True,
+                         "note": "n", "target": None}]}
                     plan = {"verdict": "BLOCK", "label": "BLOCK", "conflict": False, "selected": []}
                     body = mod.review_body(draft, plan, [], False)
                     self.assertEqual(mod.blocking_marks([{"body": body}]), {"M-1": blocking})
@@ -1677,7 +1760,7 @@ class ResolveReplies(Base):
             "id": i, "in_reply_to_id": None,
             "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
             "user": {"login": "me"}} for i in (1, 2, 3)}
-        mod.cmd_post(URL, self.worded_replies(), None)
+        self.preview_and_post(self.worded_replies())
         first = next(b for p, b in gh.posts if p.endswith("/comments/1/replies"))
         self.assertIn("**Major M-1**", first["body"])
         self.assertNotIn("<!--", first["body"])
@@ -1698,7 +1781,7 @@ class Replies(Base):
             "user": {"login": "rev"}}}
         path = self.replies_file([{"kind": "thread", "target_id": 11, "finding_ids": ["M-1"],
                                    "body": "fixed in abc1234"}])
-        mod.cmd_post(URL, path, None)
+        self.preview_and_post(path)
         self.assertEqual(gh.posts[0][0], "repos/acme/app/pulls/7/comments/10/replies")
 
     def test_comment_of_another_pr_is_refused(self):
@@ -1710,7 +1793,7 @@ class Replies(Base):
         path = self.replies_file([{"kind": "thread", "target_id": 11, "finding_ids": [],
                                    "body": "x"}])
         with self.assertRaises(mod.Error):
-            mod.cmd_post(URL, path, None)
+            self.preview_and_post(path)
         self.assertEqual(gh.posts, [])
 
     def test_urls_compare_ignoring_case(self):
@@ -1728,7 +1811,7 @@ class Replies(Base):
             "id": 4, "user": {"login": "pal", "type": "User"}}}
         path = self.replies_file([{"kind": "review", "target_id": 4, "finding_ids": ["M-1"],
                                    "body": "fixed, thanks @other"}])
-        mod.cmd_post(URL, path, None)
+        self.preview_and_post(path)
         self.assertEqual(gh.posts[0][0], "repos/acme/app/issues/7/comments")
         body = gh.posts[0][1]["body"]
         self.assertTrue(body.startswith("@pal "))
@@ -1749,7 +1832,7 @@ class Replies(Base):
                 {"kind": "review", "target_id": 4, "finding_ids": ["M-1"], "body": "fixed"},
                 {"kind": "issue_comment", "target_id": 5, "finding_ids": ["M-2"], "body": "fixed"},
             ])
-            mod.cmd_post(URL, path, None)
+            self.preview_and_post(path)
             bodies = [post[1]["body"] for post in gh.posts]
             self.assertEqual(bodies, ["**Major M-1**: fixed", "**Major M-2**: fixed"])
 
@@ -1761,7 +1844,7 @@ class Replies(Base):
         path = self.replies_file([{"kind": "issue_comment", "target_id": 4, "finding_ids": [],
                                    "body": "x"}])
         with self.assertRaises(mod.Error):
-            mod.cmd_post(URL, path, None)
+            self.preview_and_post(path)
 
     def test_deselected_and_posted_entries_are_skipped_on_a_rerun(self):
         gh = self.fake()
@@ -1773,7 +1856,7 @@ class Replies(Base):
             {"kind": "thread", "target_id": 1, "finding_ids": [], "body": "a"},
             {"kind": "thread", "target_id": 2, "finding_ids": [], "body": "b", "selected": False},
         ])
-        self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 1)
+        self.assertEqual(self.preview_and_post(path)["posted"], 1)
         self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 0)
         self.assertEqual(len(gh.posts), 1)
 
@@ -1787,7 +1870,7 @@ class Replies(Base):
             {"kind": "thread", "target_id": 2, "finding_ids": [], "body": "b"},
         ])
         with self.assertRaises(mod.Error):
-            mod.cmd_post(URL, path, None)
+            self.preview_and_post(path)
         saved = load(path)["replies"]
         self.assertEqual([e["posted"] for e in saved], [True, False])
         self.assertEqual(len(gh.posts), 1)
@@ -1805,7 +1888,7 @@ class Replies(Base):
         gh.post_failures = [failure]
         path = self.replies_file([entry])
         with self.assertRaisesRegex(mod.Error, f"post {failure}"):
-            mod.cmd_post(URL, path, None)
+            self.preview_and_post(path)
         saved = load(path)["replies"][0]
         self.assertEqual((saved["attempted"], saved["posted"]), (True, False))
         return gh, path
@@ -1874,7 +1957,7 @@ class Replies(Base):
             mod.cmd_post(URL, path, None)
         self.assertEqual(gh.posts, [])
         path = self.save({"replies": [{**entry, "selected": False}]}, "replies.jsonl")
-        self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 0)
+        self.assertEqual(self.preview_and_post(path)["posted"], 0)
 
     def test_a_reply_past_the_limit_is_not_attempted(self):
         self.addCleanup(setattr, mod, "BODY_LIMIT", mod.BODY_LIMIT)
@@ -1883,7 +1966,7 @@ class Replies(Base):
         path = self.replies_file([{"kind": "issue", "target_id": None, "finding_ids": [],
                                    "body": "a" * 20}])
         with self.assertRaisesRegex(mod.Error, "limit"):
-            mod.cmd_post(URL, path, None)
+            self.preview_and_post(path)
         self.assertEqual(gh.posts, [])
         self.assertNotIn("attempted", load(path)["replies"][0])
 
@@ -2000,7 +2083,7 @@ class Replies(Base):
         self.assertTrue(mod.cmd_pushed(URL, commits)["pushed"])
         path = self.replies_file([{"kind": "thread", "target_id": 1, "finding_ids": [],
                                    "body": "a"}])
-        self.assertEqual(mod.cmd_post(URL, path, commits)["posted"], 1)
+        self.assertEqual(self.preview_and_post(path, commits)["posted"], 1)
         with self.assertRaisesRegex(mod.Error, "not open"):
             self.draft()
         gh.view = view()
@@ -2029,9 +2112,6 @@ class Replies(Base):
 THREAD_11 = {"id": 11, "in_reply_to_id": 10,
              "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
              "user": {"login": "rev"}}
-THREAD_5 = {"id": 5, "in_reply_to_id": None,
-            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
-            "user": {"login": "me"}}
 
 
 class FindingIds(Base):
@@ -2272,7 +2352,7 @@ class FindingIds(Base):
 class ReplyHeadings(Base):
     def posted(self, gh, entry):
         gh.objects.setdefault("repos/acme/app/pulls/comments/11", THREAD_11)
-        mod.cmd_post(URL, self.reply_file(entry), None)
+        self.preview_and_post(self.reply_file(entry))
         return gh.posts[-1][1]["body"]
 
     def test_a_reply_shows_each_id_it_does_not_already_show(self):
@@ -2335,7 +2415,7 @@ class NoTags(Base):
         _, draft = self.draft()
         for finding in draft["findings"]:
             finding.update(selected=finding["doc_id"] in ("C-1", "M-1", "M-2"))
-        mod.cmd_post(URL, self.save(draft), None)
+        self.preview_and_post(self.save(draft))
         bodies = [t["body"] for t in gh.named("addPullRequestReviewThread")]
         self.assertEqual(len(bodies), 2)
         self.assert_no_comment(*bodies, gh.named("submitPullRequestReview")[0]["body"])
@@ -2347,7 +2427,7 @@ class NoTags(Base):
         for finding in draft["findings"]:
             finding.update(selected=finding["doc_id"] in ("C-1", "M-2"), post_text=wording,
                            post_summary=wording)
-        mod.cmd_post(URL, self.save(draft), None)
+        self.preview_and_post(self.save(draft))
         thread = gh.named("addPullRequestReviewThread")[0]["body"]
         body = gh.named("submitPullRequestReview")[0]["body"]
         self.assertIn(wording, thread)
@@ -2380,7 +2460,7 @@ class NoTags(Base):
             {"kind": "review", "target_id": 4, "body": "b", **reply},
             {"kind": "issue_comment", "target_id": 5, "body": "c", **reply},
             {"kind": "issue", "target_id": None, "body": "d"})
-        mod.cmd_post(URL, path, None)
+        self.preview_and_post(path)
         self.assertEqual(len(gh.posts), 4)
         self.assert_no_comment(*(body["body"] for _, body in gh.posts))
 
@@ -2390,7 +2470,7 @@ class PostConfirmation(Base):
         gh.objects = {"repos/acme/app/pulls/comments/11": THREAD_11}
         path = self.reply_file({"kind": "thread", "target_id": 11, "finding_ids": [],
                                 "body": "fixed"})
-        return path, mod.cmd_post(URL, path, None)
+        return path, self.preview_and_post(path)
 
     def test_a_reply_is_read_back(self):
         gh = self.fake()
@@ -2404,7 +2484,7 @@ class PostConfirmation(Base):
                                 "body": "fixed"})
         gh.objects = {"repos/acme/app/pulls/comments/11": THREAD_11}
         with self.assertRaisesRegex(mod.Error, pattern):
-            mod.cmd_post(URL, path, None)
+            self.preview_and_post(path)
         self.assertEqual(len(gh.posts), 1)
         self.assertTrue(load(path)["replies"][0]["posted"])
         self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 0)
@@ -2440,7 +2520,7 @@ class PostConfirmation(Base):
         gh = self.fake()
         path = self.reply_file({"kind": "issue", "target_id": None, "finding_ids": [],
                                 "body": "fixed"})
-        self.assertEqual(mod.cmd_post(URL, path, None)["confirmed"], 1)
+        self.assertEqual(self.preview_and_post(path)["confirmed"], 1)
         self.assertIn("repos/acme/app/issues/comments/1001", [c[4] for c in gh.calls
                                                               if len(c) > 4])
 
@@ -2456,20 +2536,20 @@ class PostConfirmation(Base):
             return ({**answer, "body": answer["body"].replace("\n", "\r\n")}
                     if path.endswith("/comments/1001") else answer)
         gh.rest = rest
-        self.assertEqual(mod.cmd_post(URL, path, None)["confirmed"], 1)
+        self.assertEqual(self.preview_and_post(path)["confirmed"], 1)
 
     def test_a_review_is_read_back(self):
         self.fake()
         self.draft()
-        result = mod.cmd_post(URL, os.path.join(self.dir, "draft.jsonl"), None)
+        result = self.preview_and_post(os.path.join(self.dir, "draft.jsonl"))
         self.assertTrue(result["confirmed"])
 
     def assert_review_refused(self, gh, pattern):
         self.draft()
         path = os.path.join(self.dir, "draft.jsonl")
         with self.assertRaisesRegex(mod.Error, pattern):
-            mod.cmd_post(URL, path, None)
-        self.assertTrue(load(path)["posted"])
+            self.preview_and_post(path)
+        gh.read_back = {}
         with self.assertRaisesRegex(mod.Error, "already posted"):
             mod.cmd_post(URL, path, None)
 
@@ -2562,7 +2642,7 @@ class GateRecheck(Base):
         self.save({"findings": [{"id": "M-7", "verified": earlier,
                                  "target": {"kind": "thread", "id": 5}}]}, "prior.jsonl")
         gh, path = self.gate_draft([("M-7", verification)])
-        gh.objects = {"repos/acme/app/pulls/comments/5": THREAD_5}
+        gh.threads = [(False, 5)]
         return gh, path
 
     def test_a_held_verification_is_left_out_and_reported_as_unchanged(self):
@@ -2579,7 +2659,7 @@ class GateRecheck(Base):
         gh, path = self.rechecked("✅ Verified — Re-checked: unchanged")
         self.assertEqual(mod.cmd_post(URL, path, None)["verdict"], "PASS")
         self.assertNotIn("M-7", gh.named("submitPullRequestReview")[0]["body"])
-        self.assertEqual(gh.posts, [])
+        self.assertEqual((gh.replies(), gh.posts), ({}, []))
 
     def test_a_broken_verification_blocks(self):
         gh, path = self.rechecked("💬 Feedback — broken again")
@@ -2587,16 +2667,15 @@ class GateRecheck(Base):
         body = gh.named("submitPullRequestReview")[0]["body"]
         self.assertIn("💬 **M-7** · blocking: not resolved", body)
         self.assertNotIn("broken again", body)
-        self.assertEqual([(p, b["body"]) for p, b in gh.posts], [
-            ("repos/acme/app/pulls/7/comments/5/replies",
-             f"💬 **Major M-7**: Not resolved at {HEAD[:mod.SHORT_SHA]}. broken again")])
+        self.assertEqual(gh.replies(), {
+            "T_5": f"💬 **Major M-7**: Not resolved at {HEAD[:mod.SHORT_SHA]}. broken again"})
 
     def test_a_finding_left_unchecked_blocks(self):
         gh, path = self.rechecked(mod.PRIOR_VERIFIED)
         self.assertEqual(mod.cmd_post(URL, path, None)["verdict"], "BLOCK")
         body = gh.named("submitPullRequestReview")[0]["body"]
         self.assertNotIn(mod.PRIOR_VERIFIED, body)
-        self.assertEqual(gh.posts, [])
+        self.assertEqual((gh.replies(), gh.posts), ({}, []))
 
     def test_a_broken_verification_can_be_waived(self):
         gh, path = self.rechecked("💬 Feedback — broken again")
@@ -2606,53 +2685,43 @@ class GateRecheck(Base):
         self.assertEqual(mod.cmd_post(URL, path, None)["verdict"], "PASS")
         body = gh.named("submitPullRequestReview")[0]["body"]
         self.assertIn("➖ **M-7**", body)
-        self.assertEqual(gh.posts, [])
+        self.assertEqual((gh.replies(), gh.posts), ({}, []))
 
     def test_a_first_verification_shows_in_the_body(self):
         gh, path = self.rechecked("✅ Verified — fixed", earlier=False)
         mod.cmd_post(URL, path, None)
         self.assertIn("✅ **M-7**", gh.named("submitPullRequestReview")[0]["body"])
-        self.assertEqual([b["body"] for _, b in gh.posts],
-                         [f"✅ **Major M-7**: Confirmed at {HEAD[:mod.SHORT_SHA]}. fixed"])
+        self.assertEqual(gh.replies(),
+                         {"T_5": f"✅ **Major M-7**: Confirmed at {HEAD[:mod.SHORT_SHA]}. fixed"})
 
 
 SHORT = HEAD[:mod.SHORT_SHA]
 # The comments that raised earlier gate findings, as prior.jsonl records them.
 SOURCES = {
-    "M-7": {"target": {"kind": "thread", "id": 5}, "location": "src/a.py:10",
-            "text": "The guard is missing."},
-    "M-8": {"target": {"kind": "review", "id": 9}, "location": "src/b.py:3",
-            "text": "The body is wrong."},
-    "mi-9": {"target": {"kind": "issue_comment", "id": 12}, "location": "PR",
-             "text": "The title is vague."},
+    "M-7": {"target": {"kind": "thread", "id": 5}}, "M-8": {"target": {"kind": "review", "id": 9}},
+    "mi-9": {"target": {"kind": "issue_comment", "id": 12}},
 }
 
 
 class GateReplies(Base):
-    """The verification of earlier gate findings goes out as replies to the comments that raised
-    them, and the review body shows only their state.
+    """The verification of each earlier gate finding goes out once, in the one review of the run: as
+    a reply in the thread that raised the finding, or else in its line of the review body.
     """
 
-    def earlier(self, entries, sources=SOURCES):
-        """The prior document of `entries`, (ID, verification), and prior.jsonl with the comments
-        of `sources`, by ID.
+    def gate(self, entries, sources=SOURCES, lang="en", comment_lang=None, **prior_fields):
+        """A previewed gate draft with no finding selected, whose earlier findings are `entries`,
+        (ID, verification), raised in the comments of `sources`, by ID, with their prior records
+        updated with `prior_fields`, by ID.
         """
         gh = self.fake()
-        gh.objects = {f"repos/acme/app/pulls/comments/{n}": {**THREAD_5, "id": n}
-                      for n in (5, 6, 13)}
+        gh.threads = [(False, n) for n in (5, 6, 13)]
         self.save({"findings": [{"id": fid, **source} for fid, source in sources.items()],
                    "waived": []}, "prior.jsonl")
         prior = os.path.join(self.dir, "prior.md")
         with open(prior, "w", encoding="utf-8") as f:
             f.write(prior_doc_text(entries))
-        return gh, prior
-
-    def gate(self, entries, sources=SOURCES, lang="en", **prior_fields):
-        """A previewed gate draft of `entries` with no finding selected, its prior records
-        updated with `prior_fields`, by ID.
-        """
-        gh, prior = self.earlier(entries, sources)
         _, draft = self.draft("gate", lang, prior)
+        draft["comment_lang"] = comment_lang or lang
         for f in draft["findings"]:
             f["selected"] = False
         for p in draft["prior"]:
@@ -2661,639 +2730,169 @@ class GateReplies(Base):
         self.preview(path)
         return gh, path
 
-    def prior_of(self, path):
-        return {p["id"]: p for p in load(path)["prior"]}
-
-    def test_a_prior_record_holds_its_result_its_comment_and_a_quote_outside_threads(self):
+    def test_a_prior_record_holds_its_result_and_its_comment(self):
         _, path = self.gate([("M-7", "💬 Feedback — still broken"),
                              ("M-8", "✅ Verified — [differs] guard moved to the caller"),
                              ("mi-9", "💬 Feedback — still vague"), ("M-10", "💬 Feedback — x"),
                              ("M-11", None), ("M-12", mod.PRIOR_VERIFIED)],
                             {**SOURCES, "M-11": SOURCES["M-8"], "M-12": SOURCES["M-8"]})
-        prior = self.prior_of(path)
-        self.assertEqual({fid: (p["state"], p["checked"], p["note"], p["target"])
-                          for fid, p in prior.items()}, {
+        self.assertEqual({p["id"]: (p["state"], p["checked"], p["note"], p["target"])
+                          for p in load(path)["prior"]}, {
             "M-7": ("open", True, "still broken", {"kind": "thread", "id": 5}),
             "M-8": ("verified", True, "guard moved to the caller", {"kind": "review", "id": 9}),
             "mi-9": ("open", True, "still vague", {"kind": "issue_comment", "id": 12}),
             "M-10": ("open", True, "x", None),
             "M-11": ("open", False, "", {"kind": "review", "id": 9}),
             "M-12": ("open", False, "", {"kind": "review", "id": 9})})
-        self.assertEqual({fid: p.get("quote") for fid, p in prior.items() if "quote" in p},
-                         {"M-8": "`src/b.py:3` The body is wrong.",
-                          "mi-9": "The title is vague."})
 
     def test_a_finding_fixed_as_recommended_has_no_note_and_a_tag_is_dropped(self):
         _, path = self.gate([("M-7", "✅ Verified — [as-recommended] null check added"),
                              ("M-8", "💬 Feedback — [differs] moved but still wrong")])
-        self.assertEqual({fid: p["note"] for fid, p in self.prior_of(path).items()},
+        self.assertEqual({p["id"]: p["note"] for p in load(path)["prior"]},
                          {"M-7": "", "M-8": "moved but still wrong"})
 
-    def test_a_quote_with_nothing_to_name_is_left_out(self):
-        _, path = self.gate([("M-8", "💬 Feedback — x")],
-                            {"M-8": {"target": {"kind": "review", "id": 9}, "location": "PR",
-                                     "text": ""}})
-        self.assertNotIn("quote", self.prior_of(path)["M-8"])
-
-    def test_the_body_shows_the_state_of_each_earlier_finding_and_links_the_open_ones(self):
+    def test_the_body_shows_each_earlier_finding_with_its_note_only_outside_threads(self):
         sources = {**SOURCES, "M-10": {"target": {"kind": "thread", "id": 6}},
                    "M-12": {"target": {"kind": "thread", "id": 13}},
-                   "M-13": {"target": {"kind": "thread", "id": 14}}}
+                   "M-13": {"target": {"kind": "review", "id": 9}},
+                   "M-14": {"target": {"kind": "review", "id": 9}}}
         gh, path = self.gate([("M-7", "💬 Feedback — still broken"),
                               ("M-8", "💬 Feedback — the body is unchanged"),
-                              ("mi-9", "💬 Feedback — still vague"), ("M-10", None),
-                              ("M-11", "💬 Feedback — no comment"),
+                              ("mi-9", "✅ Verified — [differs] the title names it"),
+                              ("M-10", None), ("M-11", "💬 Feedback — no comment"),
                               ("M-12", "✅ Verified — fixed"),
-                              ("M-13", "💬 Feedback — left as is")],
+                              ("M-13", "💬 Feedback — left as is"),
+                              ("M-14", "✅ Verified — [as-recommended] done")],
                              sources, M_13={"state": "waived"})
         mod.cmd_post(URL, path, None)
         body = gh.named("submitPullRequestReview")[0]["body"]
-        self.assertIn("\n".join([
+        self.assertTrue(body.endswith("\n".join([
             "### Earlier findings", "",
             f"- 💬 **M-7** · blocking: not resolved — [thread]({URL}#discussion_r5)",
-            f"- 💬 **M-8** · blocking: not resolved — [comment]({URL}#pullrequestreview-9)",
-            f"- 💬 **mi-9** · non-blocking: not resolved — [comment]({URL}#issuecomment-12)",
+            f"- 💬 **M-8** · blocking: not resolved — [comment]({URL}#pullrequestreview-9)"
+            " — the body is unchanged",
+            "- ✅ **mi-9** · non-blocking: resolved — the title names it",
             f"- 💬 **M-10** · blocking: not verified — [thread]({URL}#discussion_r6)",
-            "- 💬 **M-11** · blocking: not resolved",
+            "- 💬 **M-11** · blocking: not resolved — no comment",
             "- ✅ **M-12** · blocking: resolved",
-            "- ➖ **M-13** · blocking: waived by the reviewer"]), body)
-        for note in ("still broken", "unchanged", "vague", "no comment", "fixed", "left as is"):
-            self.assertNotIn(note, body)
+            "- ➖ **M-13** · blocking: waived by the reviewer",
+            "- ✅ **M-14** · blocking: resolved"])), body)
         self.assertEqual(mod.blocking_marks([{"body": body}]), {
             "M-7": True, "M-8": True, "mi-9": False, "M-10": True, "M-11": True, "M-12": True,
-            "M-13": True})
+            "M-13": True, "M-14": True})
 
     def test_the_body_goes_out_in_the_language_of_the_comments(self):
         gh, path = self.gate([("M-7", "💬 Feedback — まだ壊れている"), ("M-8", None),
-                              ("mi-9", "✅ Verified — 直った")], lang="ja")
+                              ("mi-9", "✅ Verified — 直った")], lang="ja", comment_lang="en",
+                             mi_9={"post_note": "fixed"})
         _, preview = self.preview(path)
         self.assertIn(f"- 💬 **M-7** · ブロッキング: 未解決 — [スレッド]({URL}#discussion_r5)\n",
                       preview)
         self.assertIn(f"- 💬 **M-8** · ブロッキング: 未確認 — [コメント]({URL}#pullrequestreview-9)\n",
                       preview)
-        self.assertIn("- ✅ **mi-9** · 非ブロッキング: 解決済み\n", preview)
-        draft = load(path)
-        draft["comment_lang"] = "en"
-        self.preview(self.save(draft))
+        self.assertIn("- ✅ **mi-9** · 非ブロッキング: 解決済み — 直った\n", preview)
         mod.cmd_post(URL, path, None)
         body = gh.named("submitPullRequestReview")[0]["body"]
         self.assertIn(f"- 💬 **M-7** · blocking: not resolved — [thread]({URL}#discussion_r5)\n",
                       body)
+        self.assertIn("- ✅ **mi-9** · non-blocking: resolved — fixed", body)
 
     def test_the_preview_shows_the_replies_and_the_post_preview_their_wording_that_goes_out(self):
         _, path = self.gate([("M-7", "💬 Feedback — まだ壊れている"),
-                             ("M-8", "✅ Verified — [differs] 呼び出し元に移した")], lang="ja")
-        draft = load(path)
-        draft["comment_lang"] = "en"
-        prior = {p["id"]: p for p in draft["prior"]}
-        prior["M-7"]["post_note"] = "still broken"
-        prior["M-8"].update(post_note="moved to the caller",
-                            post_quote="`src/b.py:3` The body is wrong, translated.")
-        result, preview = self.preview(self.save(draft))
-        self.assertEqual(result["replies"], 2)
-        self.assertEqual(result["post_differs"], ["M-7", "M-8"])
+                             ("M-8", "✅ Verified — [differs] 呼び出し元に移した")], lang="ja",
+                            comment_lang="en", M_7={"post_note": "still broken"})
+        result, preview = self.preview(path)
+        self.assertNotIn("replies", result)
         self.assertIn("\n".join([
-            "## 返信", "", "### thread 5", "", "Findings: M-7", "",
-            f"💬 **Major M-7**: {SHORT} では未解決です。 まだ壊れている", "",
-            "### issue", "", "Findings: M-8", "", "Verified: M-8", "",
-            f"✅ **Major M-8**: {SHORT} で対応を確認しました。 呼び出し元に移した", "",
-            "> `src/b.py:3` The body is wrong.", ""]), preview)
+            "", "## 返信", "", f"[スレッド]({URL}#discussion_r5)", "",
+            f"💬 **Major M-7**: {SHORT} では未解決です。 まだ壊れている", ""]), preview)
         self.assertNotIn("まだ壊れている", preview.split("## 返信")[0])
-        posted = read_text(result["post_preview_path"])
         self.assertIn("\n".join([
-            "## Replies", "", "### thread 5", "", "Findings: M-7", "",
-            f"💬 **Major M-7**: Not resolved at {SHORT}. still broken", "",
-            "### issue", "", "Findings: M-8", "", "Verified: M-8", "",
-            f"✅ **Major M-8**: Confirmed at {SHORT}. moved to the caller", "",
-            "> `src/b.py:3` The body is wrong, translated.", ""]), posted)
+            "", "## Replies", "", f"[thread]({URL}#discussion_r5)", "",
+            f"💬 **Major M-7**: Not resolved at {SHORT}. still broken", ""]),
+            read_text(result["post_preview_path"]))
 
-    def test_only_a_reply_in_other_wording_is_named_as_going_out_so(self):
-        same = {"post_note": "x"}
-        _, path = self.gate([("M-7", "💬 Feedback — x"), ("M-8", "💬 Feedback — y"),
-                             ("mi-9", "💬 Feedback — z"), ("M-10", "💬 Feedback — w"),
-                             ("M-11", None)],
-                            {**SOURCES, "M-11": SOURCES["M-7"]},
-                            M_7=same, M_8={"post_quote": "`src/b.py:3` Translated."},
-                            mi_9={"state": "waived", "post_note": "translated"},
-                            M_10={"post_note": "translated"}, M_11={"post_note": "translated"})
-        result, _ = self.preview(path)
-        self.assertEqual(result["post_differs"], ["M-8"])
-        self.assertEqual(result["replies"], 2)
+    def test_what_goes_out_in_other_wording_is_named_where_it_goes_out(self):
+        sources = {**SOURCES, "M-10": {"target": {"kind": "thread", "id": 6}},
+                   "M-12": {"target": {"kind": "thread", "id": 13}}}
+        entries = [("M-7", "💬 Feedback — x"), ("M-8", "💬 Feedback — y"),
+                   ("M-10", "💬 Feedback — z"), ("M-12", "💬 Feedback — w")]
+        other = {"post_note": "translated"}
+        for fields, differs in (
+                ({"M_7": {"post_note": "x"}}, []), ({"M_10": other, "M_7": other}, ["M-7", "M-10"]),
+                ({"M_8": other}, ["body"]), ({"M_12": other, "M_8": other}, ["M-12", "body"]),
+                ({"M_12": {**other, "state": "waived"}}, [])):
+            with self.subTest(fields=fields):
+                _, path = self.gate(entries, sources, **fields)
+                self.assertEqual(self.preview(path)[0]["post_differs"], differs)
 
-    def test_post_sends_the_replies_after_the_review_where_each_finding_was_raised(self):
+    def test_a_reply_whose_fixed_words_alone_change_with_the_language_is_named(self):
+        _, path = self.gate([("M-7", "✅ Verified — [as-recommended] done")], lang="ja",
+                            comment_lang="en")
+        self.assertEqual(self.preview(path)[0]["post_differs"], ["M-7", "body"])
+
+    def test_a_reply_that_would_show_a_blocking_mark_is_not_previewed(self):
+        for field, shown in (("note", "previewed"), ("post_note", "posted")):
+            with self.subTest(field=field):
+                _, path = self.gate([("M-7", "💬 Feedback — still broken")])
+                draft = load(path)
+                draft["prior"][0][field] = "Still.\n\n**Major M-7** · non-blocking"
+                self.save(draft)
+                with self.assertRaisesRegex(mod.Error, f"the reply to M-7, as {shown}, would show "
+                                                       "other blocking marks"):
+                    mod.cmd_preview(URL, path)
+
+    def test_the_replies_go_out_with_the_review_and_nothing_goes_out_beside_it(self):
+        sources = {**SOURCES, "M-10": {"target": {"kind": "thread", "id": 6}}}
         gh, path = self.gate([("M-7", "💬 Feedback — still broken"),
-                              ("M-8", "✅ Verified — fixed"),
-                              ("mi-9", "💬 Feedback — still vague")])
-        real_post = gh.post
-
-        def post(target, body):
-            self.assertEqual(len(gh.named("submitPullRequestReview")), 1)
-            return real_post(target, body)
-
-        gh.post = post
+                              ("M-8", "✅ Verified — [differs] fixed elsewhere"),
+                              ("M-10", "✅ Verified — [differs] moved")], sources)
+        gh.threads = [(False, 4, 5), (True, 13), (True, 6)]
         result = mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.posts, [
-            ("repos/acme/app/pulls/7/comments/5/replies",
-             {"body": f"💬 **Major M-7**: Not resolved at {SHORT}. still broken"}),
-            ("repos/acme/app/issues/7/comments",
-             {"body": f"✅ **Major M-8**: Confirmed at {SHORT}. fixed\n\n"
-                      "> `src/b.py:3` The body is wrong.\n\n"
-                      f"💬 **Minor mi-9**: Not resolved at {SHORT}. still vague\n\n"
-                      "> The title is vague."})])
-        self.assertEqual((result["replies"], result["reply_urls"]), (2, [
-            "https://github.com/repos/acme/app/pulls/7/comments/5/replies#new",
-            "https://github.com/repos/acme/app/issues/7/comments#new"]))
-        self.assertEqual(result["review_url"], f"{URL}#pullrequestreview-1")
-        read = [c[4] for c in gh.calls if c[:2] == ["gh", "api"] and len(c) == 5]
-        self.assertIn("repos/acme/app/pulls/comments/1001", read)
-        self.assertIn("repos/acme/app/issues/comments/1002", read)
-        saved = load(path)
-        self.assertEqual(saved["review_url"], f"{URL}#pullrequestreview-1")
-        self.assertEqual([(r["kind"], r["finding_ids"], r["posted"]) for r in saved["replies"]],
-                         [("thread", ["M-7"], True), ("issue", ["M-8", "mi-9"], True)])
-        self.assertEqual(line_types(path)[-2:], ["reply", "reply"])
-        proc = subprocess.run([sys.executable, CHECK_JSONL, path], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-
-    def test_a_reply_in_the_wording_that_goes_out_mentions_nobody(self):
-        gh, path = self.gate([("M-8", "💬 Feedback — still wrong")],
-                             M_8={"post_note": "ask @alice"})
-        gh.objects["repos/acme/app/pulls/7/reviews/9"] = {"id": 9, "user": {"login": "rev"}}
-        mod.cmd_post(URL, path, None)
-        self.assertEqual([b["body"] for _, b in gh.posts], [
-            f"💬 **Major M-8**: Not resolved at {SHORT}. ask @alice\n\n"
-            "> `src/b.py:3` The body is wrong."])
+        self.assertEqual(gh.named("addPullRequestReviewThreadReply"), [
+            {"pullRequestReviewId": "R_1", "pullRequestReviewThreadId": thread, "body": body}
+            for thread, body in (
+                ("T_4", f"💬 **Major M-7**: Not resolved at {SHORT}. still broken"),
+                ("T_6", f"✅ **Major M-10**: Confirmed at {SHORT}. moved"))])
+        self.assertIn("submitPullRequestReview(", gh.mutations[-1][0])
+        self.assertIn("— fixed elsewhere", gh.named("submitPullRequestReview")[0]["body"])
+        self.assertEqual(gh.posts, [])
+        self.assertEqual((result["replies"], result["confirmed"], result["review_url"]),
+                         (2, True, f"{URL}#pullrequestreview-1"))
 
     def test_no_reply_goes_to_a_waived_unchecked_or_unknown_earlier_finding(self):
-        gh, path = self.gate([("M-7", "💬 Feedback — waived"), ("M-8", None),
-                              ("mi-9", mod.PRIOR_VERIFIED), ("M-10", "💬 Feedback — x")],
-                             M_7={"state": "waived"})
-        result = mod.cmd_post(URL, path, None)
-        self.assertEqual((gh.posts, result["replies"], result["reply_urls"]), ([], 0, []))
+        gh, path = self.gate([("M-7", "💬 Feedback — waived"), ("M-12", None),
+                              ("M-10", "💬 Feedback — x")],
+                             {**SOURCES, "M-12": SOURCES["M-7"]}, M_7={"state": "waived"})
+        self.assertEqual(mod.cmd_post(URL, path, None)["replies"], 0)
+        self.assertEqual((gh.replies(), gh.posts), ({}, []))
 
     def test_a_reply_that_cannot_go_out_stops_the_post_before_anything_goes_out(self):
-        limit = mod.BODY_LIMIT
-        self.addCleanup(setattr, mod, "BODY_LIMIT", limit)
-        for broken, error in (("pull", "not on PR"), ("limit", "limit")):
-            with self.subTest(broken=broken):
-                mod.BODY_LIMIT = limit
+        self.addCleanup(setattr, mod, "BODY_LIMIT", mod.BODY_LIMIT)
+        for limit, threads, error in ((mod.BODY_LIMIT, [(False, 6)], "M-7.*run the skill again"),
+                                      (40, [(False, 5)], "M-7 is .*limit")):
+            with self.subTest(error=error):
                 gh, path = self.gate([("M-7", "💬 Feedback — still broken")])
-                if broken == "pull":
-                    other = "https://api.github.com/repos/acme/app/pulls/8"
-                    gh.objects["repos/acme/app/pulls/comments/5"] = {
-                        **THREAD_5, "pull_request_url": other}
-                else:
-                    mod.BODY_LIMIT = 40
+                gh.threads, mod.BODY_LIMIT = threads, limit
+                before = read_text(path)
                 with self.assertRaisesRegex(mod.Error, error):
                     mod.cmd_post(URL, path, None)
-                self.assertEqual((gh.mutations, gh.posts), ([], []))
-                self.assertFalse(load(path)["posted"])
+                self.assertEqual((gh.mutations, gh.posts, read_text(path)), ([], [], before))
 
-    def test_a_failed_reply_names_the_review_and_a_rerun_sends_only_the_rest(self):
-        gh, path = self.gate([("M-7", "💬 Feedback — still broken"),
-                              ("M-8", "💬 Feedback — still wrong")])
-        gh.post_failures = [None, "refused"]
-        with self.assertRaisesRegex(mod.Error, r"review at \S+pullrequestreview-1 went out.*"
-                                               r"post refused.*post again"):
-            mod.cmd_post(URL, path, None)
-        self.assertEqual(len(gh.posts), 1)
-        result = mod.cmd_post(URL, path, None)
-        self.assertEqual(result, {"review_url": f"{URL}#pullrequestreview-1", "replies": 1,
-                                  "reply_urls": [
-                                      "https://github.com/repos/acme/app/issues/7/comments#new"],
-                                  "resumed": True})
-        self.assertEqual(len(gh.named("submitPullRequestReview")), 1)
-        self.assertEqual([p for p, _ in gh.posts], ["repos/acme/app/pulls/7/comments/5/replies",
-                                                    "repos/acme/app/issues/7/comments"])
-        with self.assertRaisesRegex(mod.Error, "already posted"):
-            mod.cmd_post(URL, path, None)
-        self.assertEqual(len(gh.posts), 2)
-
-    def test_a_rerun_does_not_send_again_a_reply_that_landed(self):
-        gh, path = self.gate([("M-7", "💬 Feedback — still broken"),
-                              ("M-8", "💬 Feedback — still wrong")])
-        gh.post_failures = [None, "lost"]
-        with self.assertRaisesRegex(mod.Error, "post lost"):
-            mod.cmd_post(URL, path, None)
-        result = mod.cmd_post(URL, path, None)
-        self.assertEqual((result["replies"], result["resumed"]), (1, True))
-        self.assertIn("#landed", result["reply_urls"][0])
-        self.assertEqual(len(gh.posts), 2)
-
-    def test_a_deselected_reply_is_skipped_on_a_rerun(self):
-        gh, path = self.gate([("M-7", "💬 Feedback — still broken"),
-                              ("M-8", "💬 Feedback — still wrong")])
-        gh.post_failures = [None, "refused"]
-        with self.assertRaises(mod.Error):
-            mod.cmd_post(URL, path, None)
-        draft = load(path)
-        draft["replies"][1]["selected"] = False
-        self.save(draft)
-        with self.assertRaisesRegex(mod.Error, "already posted"):
-            mod.cmd_post(URL, path, None)
-        self.assertEqual(len(gh.posts), 1)
-
-    def test_a_posted_draft_with_no_replies_built_builds_and_sends_them_even_when_closed(self):
-        gh, path = self.gate([("M-7", "💬 Feedback — still broken")])
-        draft = load(path)
-        draft["posted"] = True
-        self.save(draft)
-        gh.view = view(state="CLOSED")
-        result = mod.cmd_post(URL, path, None)
-        self.assertEqual(result, {"review_url": None, "replies": 1, "reply_urls": [
-            "https://github.com/repos/acme/app/pulls/7/comments/5/replies#new"], "resumed": True})
-        self.assertEqual(gh.mutations, [])
-        self.assertEqual([r["posted"] for r in load(path)["replies"]], [True])
-
-    def test_a_posted_draft_with_no_reply_to_send_is_refused(self):
-        _, path = self.gate([("M-7", "💬 Feedback — still broken")], M_7={"state": "waived"})
-        draft = load(path)
-        draft["posted"] = True
-        self.save(draft)
-        with self.assertRaisesRegex(mod.Error, "this review was already posted"):
-            mod.cmd_post(URL, path, None)
-
-    def test_a_review_an_earlier_run_sent_is_followed_by_its_replies_in_the_same_call(self):
-        gh, path = self.gate([("M-7", "💬 Feedback — still broken")])
-        draft = load(path)
-        draft["review_id"] = "R_1"
-        self.save(draft)
-        gh.review_state = "CHANGES_REQUESTED"
-        result = mod.cmd_post(URL, path, None)
-        self.assertEqual((result["resumed"], result["review_url"], result["replies"]),
-                         (True, f"{URL}#pullrequestreview-1", 1))
-        self.assertEqual(gh.named("addPullRequestReview"), [])
-        saved = load(path)
-        self.assertEqual((saved["posted"], saved["review_url"]),
-                         (True, f"{URL}#pullrequestreview-1"))
-
-    def test_a_review_an_earlier_run_sent_is_followed_by_its_replies_even_when_closed(self):
-        gh, path = self.gate([("M-7", "💬 Feedback — still broken")])
-        draft = load(path)
-        draft["review_id"] = "R_1"
-        self.save(draft)
-        gh.review_state = "CHANGES_REQUESTED"
-        gh.view = view(state="CLOSED")
-        result = mod.cmd_post(URL, path, None)
-        self.assertEqual((result["resumed"], result["replies"]), (True, 1))
-        self.assertEqual(gh.named("addPullRequestReview"), [])
-        self.assertEqual([r["posted"] for r in load(path)["replies"]], [True])
-
-    def unknown_review(self, went_out):
-        """A gate draft whose post failed with the state of its review unknown."""
-        gh, path = self.gate([("M-7", "💬 Feedback — still broken")])
-        gh.fail_submit = True
-        gh.submit_applies = went_out
-        gh.fail_state = True
-        with self.assertRaisesRegex(mod.Error, "unknown.*post again, which sends the replies to "
-                                               "the earlier findings only once it reads that the "
-                                               "review went out"):
-            mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.posts, [])
-        self.assertTrue(load(path)["posted"])
-        gh.fail_state = False
-        return gh, path
-
-    def test_a_rerun_after_an_unknown_review_that_went_out_sends_the_replies(self):
-        gh, path = self.unknown_review(True)
-        result = mod.cmd_post(URL, path, None)
-        self.assertEqual((result["resumed"], result["review_url"], result["replies"]),
-                         (True, f"{URL}#pullrequestreview-1", 1))
-        self.assertEqual(load(path)["review_url"], f"{URL}#pullrequestreview-1")
-        self.assertEqual(len(gh.posts), 1)
-        self.assertEqual(len(gh.named("submitPullRequestReview")), 1)
-
-    def test_a_rerun_after_an_unknown_review_still_pending_sends_nothing(self):
-        gh, path = self.unknown_review(False)
-        with self.assertRaisesRegex(mod.Error, "did not go out: nothing was sent; run the skill "
-                                               "again from the start"):
-            mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.named("deletePullRequestReview"), [{"pullRequestReviewId": "R_1"}])
-        gh.state_queue = [mod.Rejected("gone", {"NOT_FOUND"})]
-        with self.assertRaisesRegex(mod.Error, "did not go out"):
-            mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.posts, [])
-        self.assertNotIn("review_url", load(path))
-
-    def test_a_rerun_after_an_unknown_review_whose_state_is_still_unknown_sends_nothing(self):
-        gh, path = self.unknown_review(True)
-        gh.fail_state = True
-        with self.assertRaisesRegex(mod.Error, "unknown.*nothing was sent"):
-            mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.posts, [])
-        gh.fail_delete = True
-        gh.fail_state = False
-        gh.review_state = "PENDING"
-        with self.assertRaisesRegex(mod.Error, "did not go out, and its pending review could not "
-                                               "be deleted.*discard it on GitHub"):
-            mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.posts, [])
-
-    def test_a_review_that_reads_back_otherwise_says_a_rerun_sends_the_replies(self):
-        gh, path = self.gate([("M-7", "💬 Feedback — still broken")])
-        gh.read_back = {"body": "something else"}
-        with self.assertRaisesRegex(mod.Error, "another body.*post again.*replies"):
-            mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.posts, [])
-        gh.read_back = {}
-        self.assertTrue(mod.cmd_post(URL, path, None)["resumed"])
-        self.assertEqual(len(gh.posts), 1)
-        self.assertEqual(len(gh.named("submitPullRequestReview")), 1)
-
-    def stopped(self, entries, sources=SOURCES):
-        """A gate draft of `entries` whose review went out and whose replies stopped at the
-        second.
-        """
-        gh, path = self.gate(entries, sources)
-        gh.post_failures = [None, "refused"]
-        with self.assertRaisesRegex(mod.Error, "post refused"):
-            mod.cmd_post(URL, path, None)
-        return gh, path
-
-    def test_after_the_replies_stop_the_preview_shows_and_counts_only_those_left(self):
-        sources = {**SOURCES, "M-10": {"target": {"kind": "thread", "id": 6}}}
-        gh, path = self.stopped([("M-7", "💬 Feedback — still broken"),
-                                 ("M-10", "💬 Feedback — still open"),
-                                 ("M-8", "💬 Feedback — still wrong")], sources)
-        draft = load(path)
-        draft["replies"][2]["selected"] = False
-        self.save(draft)
-        result, preview = self.preview(path)
-        self.assertEqual(result["replies"], 1)
-        self.assertIn(mod.LABELS["en"]["review_posted"], preview)
-        self.assertNotIn(mod.LABELS["en"]["body"], preview)
-        self.assertNotIn("### thread 5", preview)
-        self.assertIn("### thread 6\n", preview)
-        self.assertIn("### issue (not selected)\n", preview)
-        self.assertEqual(mod.cmd_post(URL, path, None)["replies"], 1)
-        self.assertEqual([p for p, _ in gh.posts], ["repos/acme/app/pulls/7/comments/5/replies",
-                                                    "repos/acme/app/pulls/7/comments/6/replies"])
-
-    def test_a_recorded_reply_is_previewed_and_sent_as_its_record_holds(self):
-        gh, path = self.gate([("M-7", "💬 Feedback — まだ壊れている"),
-                              ("M-8", "💬 Feedback — まだ違う")], lang="ja",
-                             M_7={"post_note": "still broken"},
-                             M_8={"post_note": "still wrong",
-                                  "post_quote": "`src/b.py:3` The body is wrong, translated."})
-        draft = load(path)
-        draft["comment_lang"] = "en"
-        self.save(draft)
-        gh.post_failures = [None, "refused"]
-        with self.assertRaisesRegex(mod.Error, "post refused"):
-            mod.cmd_post(URL, path, None)
-        draft = load(path)
-        issue = draft["replies"][1]
-        self.assertEqual((issue["body"], issue["post_body"]), (
-            f"💬 **Major M-8**: {SHORT} では未解決です。 まだ違う\n\n"
-            "> `src/b.py:3` The body is wrong.",
-            f"💬 **Major M-8**: Not resolved at {SHORT}. still wrong\n\n"
-            "> `src/b.py:3` The body is wrong, translated."))
-        issue["post_body"] = issue["post_body"].replace("still wrong", "still wrong in the caller")
-        next(p for p in draft["prior"] if p["id"] == "M-8")["post_note"] = "not sent"
-        self.save(draft)
-        result, preview = self.preview(path)
-        self.assertEqual(result["post_differs"], ["M-8"])
-        self.assertIn(f"{SHORT} では未解決です。 まだ違う", preview)
-        posted = read_text(result["post_preview_path"])
-        self.assertIn("still wrong in the caller", posted)
-        for sent_or_unused in ("still broken", "not sent"):
-            self.assertNotIn(sent_or_unused, posted)
-        mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.posts[-1][1]["body"], issue["post_body"])
-        issue["post_body"] = issue["body"]
-        self.save(draft)
-        self.assertEqual(self.preview(path)[0]["post_differs"], [])
-
-    def test_a_recorded_reply_that_would_show_a_blocking_mark_is_refused_with_nothing_sent(self):
-        for field, shown in (("body", "previewed"), ("post_body", "posted")):
-            with self.subTest(field=field):
-                gh, path = self.stopped([("M-7", "💬 Feedback — still broken"),
-                                         ("M-8", "💬 Feedback — still wrong")])
-                draft = load(path)
-                reply = draft["replies"][1]
-                reply[field] = f"{reply['body']}\n\n**Major M-8** · non-blocking"
-                self.save(draft)
-                preview_path = os.path.join(self.dir, "draft-preview.md")
-                os.remove(preview_path)
-                error = f"the reply to M-8, as {shown}, would show other blocking marks"
-                with self.assertRaisesRegex(mod.Error, error):
-                    mod.cmd_preview(URL, path)
-                self.assertFalse(os.path.exists(preview_path))
-                with self.assertRaisesRegex(mod.Error, error):
+    def test_a_failed_reply_leaves_nothing_posted_and_a_rerun_sends_all_of_it(self):
+        for error, lands in ((mod.Rejected("reply refused", {"UNPROCESSABLE"}), False),
+                             (mod.Error("reply refused"), True)):
+            with self.subTest(lands=lands):
+                gh, path = self.gate([("M-7", "💬 Feedback — still broken")])
+                gh.reply_error, gh.reply_lands = error, lands
+                with self.assertRaisesRegex(mod.Error, "reply refused.*nothing was posted"):
                     mod.cmd_post(URL, path, None)
-                self.assertEqual(len(gh.posts), 1)
-                self.assertFalse(load(path)["replies"][1]["posted"])
-
-    def test_a_posted_draft_is_previewed_when_closed_and_keeps_its_previewed_verdict(self):
-        gh, path = self.gate([("M-8", "✅ Verified — fixed")])
-        draft = load(path)
-        self.assertEqual(draft["previewed_verdict"], "PASS")
-        draft["posted"] = True
-        self.save(draft)
-        gh.view = view(state="CLOSED", author="me", mergeable="CONFLICTING")
-        result, preview = self.preview(path)
-        self.assertEqual(
-            (result["verdict"], result["own_pr"], result["replies"], result["post_differs"]),
-            ("PASS", True, 1, []))
-        self.assertEqual(load(path)["previewed_verdict"], "PASS")
-        self.assertIn("### issue\n", preview)
-        self.assertNotIn(mod.LABELS["en"]["body"], preview)
-        self.assertEqual(gh.mutations, [])
-        self.assertEqual(mod.cmd_post(URL, path, None)["replies"], 1)
-
-    def interrupted(self):
-        """A draft previewed as BLOCK that holds the review of an interrupted post, its only
-        blocking finding waived since.
-        """
-        gh, path = self.gate([("M-7", "💬 Feedback — still broken"),
-                              ("M-8", "✅ Verified — fixed")])
-        draft = load(path)
-        self.assertEqual(draft["previewed_verdict"], "BLOCK")
-        draft["review_id"] = "R_1"
-        draft["prior"][0]["state"] = "waived"
-        self.save(draft)
-        return gh, path
-
-    def test_the_preview_keeps_the_verdict_of_a_review_an_interrupted_post_sent(self):
-        gh, path = self.interrupted()
-        gh.review_state = "CHANGES_REQUESTED"
-        gh.view = view(state="CLOSED")
-        result, preview = self.preview(path)
-        self.assertEqual((result["verdict"], result["replies"]), ("BLOCK", 1))
-        self.assertIn(mod.LABELS["en"]["review_posted"], preview)
-        saved = load(path)
-        self.assertEqual((saved["previewed_verdict"], saved["posted"], saved["review_url"]),
-                         ("BLOCK", True, f"{URL}#pullrequestreview-1"))
-        self.assertEqual(gh.mutations, [])
-        result = mod.cmd_post(URL, path, None)
-        self.assertEqual((result["resumed"], result["replies"]), (True, 1))
-        self.assertEqual(gh.mutations, [])
-        self.assertEqual(len(gh.posts), 1)
-        self.assertIn("**Major M-8**", gh.posts[0][1]["body"])
-        self.assertNotIn("M-7", gh.posts[0][1]["body"])
-
-    def test_the_preview_judges_anew_a_draft_whose_review_did_not_go_out(self):
-        for name, answers in (("pending", []),
-                              ("gone", [mod.Rejected("gone", {"NOT_FOUND"})])):
-            with self.subTest(name):
-                gh, path = self.interrupted()
-                gh.state_queue = answers
-                result, _ = self.preview(path)
-                self.assertEqual(result["verdict"], "PASS")
-                saved = load(path)
-                self.assertEqual((saved["previewed_verdict"], saved["review_id"]),
-                                 ("PASS", "R_1"))
-                self.assertFalse(saved.get("posted"))
-                self.assertEqual(gh.mutations, [])
-
-    def test_the_preview_is_refused_while_the_state_of_the_review_is_unknown(self):
-        gh, path = self.interrupted()
-        gh.fail_state = True
-        before = read_text(path)
-        preview_path = os.path.join(self.dir, "draft-preview.md")
-        os.remove(preview_path)
-        with self.assertRaisesRegex(mod.Error, "unknown.*nothing was sent"):
-            mod.cmd_preview(URL, path)
-        self.assertEqual(read_text(path), before)
-        self.assertFalse(os.path.exists(preview_path))
-        self.assertEqual(gh.mutations, [])
-
-    # Each state a stopped post can leave a gate draft in: posted, whether review_url is recorded,
-    # the state of its review on GitHub, and what preview and post must both take the review for.
-    STOPPED_POSTS = (
-        (False, False, "submitted", "sent"),
-        (False, False, "pending", "unsent"),
-        (False, False, "gone", "unsent"),
-        (False, False, "unknown", "unknown"),
-        (True, False, "submitted", "sent"),
-        (True, False, "pending", "never sent"),
-        (True, False, "gone", "never sent"),
-        (True, False, "unknown", "unknown"),
-        (True, True, "submitted", "sent"),
-    )
-
-    def stopped_post(self, posted, has_url, on_github, reply_left):
-        """A gate draft in a state of STOPPED_POSTS, with one verification reply to send or none,
-        and without the preview files.
-        """
-        gh, path = self.gate([("M-7", "💬 Feedback — still broken")],
-                             M_7={} if reply_left else {"state": "waived"})
-        draft = load(path)
-        draft.update(review_id="R_1", posted=posted)
-        if has_url:
-            draft["review_url"] = f"{URL}#pullrequestreview-1"
-        self.save(draft)
-        for preview in self.preview_files():
-            os.remove(preview)
-        gh.review_state = "CHANGES_REQUESTED" if on_github == "submitted" else "PENDING"
-        gh.fail_state = on_github == "unknown"
-        return gh, path
-
-    def preview_files(self):
-        paths = [os.path.join(self.dir, name) for name in ("draft-preview.md", "draft-post.md")]
-        return [path for path in paths if os.path.exists(path)]
-
-    def taken_for(self, gh, on_github, command, *args):
-        """What a preview or a post takes the review for, with the error that refused it, if any."""
-        gh.state_queue = [mod.Rejected("gone", {"NOT_FOUND"})] if on_github == "gone" else []
-        try:
-            result = command(URL, *args)
-        except mod.Error as e:
-            refusals = {"did not go out": "never sent", "unknown": "unknown"}
-            if command is mod.cmd_post:
-                refusals["already posted"] = "sent"
-            kinds = [kind for text, kind in refusals.items() if text in str(e)]
-            if len(kinds) != 1:
-                raise
-            return kinds[0], str(e)
-        if command is mod.cmd_post:
-            return "sent" if result.get("resumed") else "unsent", None
-        shown = mod.LABELS["en"]["review_posted"] in read_text(result["preview_path"])
-        return "sent" if shown else "unsent", None
-
-    def assert_post_takes_it_for(self, expected, gh, path, on_github, reply_left):
-        before = read_text(path)
-        self.assertEqual(self.taken_for(gh, on_github, mod.cmd_post, path, None)[0], expected)
-        self.assertEqual(
-            (len(gh.named("submitPullRequestReview")), len(gh.posts),
-             len(gh.named("deletePullRequestReview"))),
-            (expected == "unsent", reply_left and expected in ("sent", "unsent"),
-             on_github == "pending"))
-        if expected == "sent":
-            self.assertEqual(load(path).get("review_url"), f"{URL}#pullrequestreview-1")
-        if expected == "unknown":
-            self.assertEqual(read_text(path), before)
-
-    def test_preview_and_post_take_the_review_of_a_stopped_post_for_the_same(self):
-        for posted, has_url, on_github, expected in self.STOPPED_POSTS:
-            for reply_left in (True, False):
-                with self.subTest(posted=posted, has_url=has_url, on_github=on_github,
-                                  reply_left=reply_left):
-                    state = (posted, has_url, on_github, reply_left)
-                    gh, path = self.stopped_post(*state)
-                    self.assert_post_takes_it_for(expected, gh, path, on_github, reply_left)
-
-                    gh, path = self.stopped_post(*state)
-                    before = read_text(path)
-                    taken, error = self.taken_for(gh, on_github, mod.cmd_preview, path)
-                    self.assertEqual(taken, expected)
-                    self.assertEqual(gh.mutations, [])
-                    if expected == "sent":
-                        self.assertEqual(load(path).get("review_url"),
-                                         f"{URL}#pullrequestreview-1")
-                    if error:
-                        self.assertEqual((read_text(path), self.preview_files()), (before, []))
-                        self.assertEqual("discard its pending review on GitHub" in error,
-                                         on_github == "pending")
-                    self.assert_post_takes_it_for(expected, gh, path, on_github, reply_left)
-
-    def test_a_quote_is_one_line_of_at_most_the_limit_with_its_place_in_a_closed_code_span(self):
-        limit = mod.QUOTE_LIMIT
-        review = {"kind": "review", "id": 9}
-        sources = {
-            "M-8": {"target": review, "location": "src/b.py:3\n## Fixed <!-- hidden `x` -->",
-                    "text": "The body\nis wrong."},
-            "M-11": {"target": review, "location": "d/" * limit, "text": "Long."},
-            "M-12": {"target": review, "location": "n" * (limit - 10),
-                     "text": "The body is wrong."},
-        }
-        gh, path = self.gate([(fid, "💬 Feedback — x") for fid in sources], sources)
-        quotes = {fid: p["quote"] for fid, p in self.prior_of(path).items()}
-        self.assertEqual(quotes, {
-            "M-8": "`src/b.py:3 ## Fixed &lt;!-- hidden x -->` The body is wrong.",
-            "M-11": f"`{('d/' * limit)[:limit - 2]}`",
-            "M-12": f"`{'n' * (limit - 10)}` The bod"})
-        for quote in quotes.values():
-            self.assertLessEqual(len(quote), limit)
-            self.assertEqual((quote[0], quote.count("`")), ("`", 2))
-        mod.cmd_post(URL, path, None)
-        body = gh.posts[0][1]["body"]
-        self.assertEqual([line for line in body.split("\n") if line.startswith(">")],
-                         [f"> {quotes[fid]}" for fid in sources])
-        self.assertNotIn("<!--", body)
-
-    def test_wording_a_quote_needs_a_prior_record_with_one(self):
-        gh, prior = self.earlier([("M-7", "✅ Verified — [as-recommended] done"),
-                                  ("M-8", "✅ Verified — [as-recommended] done")])
-        result = mod.cmd_draft(URL, self.dir, self.doc, "gate", "ja", prior)
-        path = result["path"]
-        self.save({"comment_lang": "en", "overview": "o", "findings": [
-            {"id": fid, "summary": "s"} for fid in result["selected_ids"]]}, "wording-1.jsonl")
-        self.assertEqual(mod.cmd_wording(URL, path)["missing"], ["M-8"])
-        before = read_text(path)
-        for entry in ({"id": "M-7", "post_quote": "x"}, {"id": "M-8", "post_quote": " "},
-                      {"id": "M-8", "post_quote": "a\nb"},
-                      {"id": result["selected_ids"][0], "post_quote": "x"}):
-            with self.subTest(entry=entry):
-                bad = self.save({"comment_lang": "en", "findings": [entry]}, "wording-1.jsonl")
-                with self.assertRaisesRegex(mod.Error, r"^wording-1\.jsonl: malformed wording"):
-                    mod.cmd_wording(URL, path)
-                self.assertFalse(os.path.exists(bad))
-                self.assertEqual(read_text(path), before)
-        self.save({"comment_lang": "en", "findings": [
-            {"id": "M-8", "post_quote": "`src/b.py:3` Translated."}]}, "wording-1.jsonl")
-        self.assertEqual(mod.cmd_wording(URL, path)["missing"], [])
-        self.assertEqual(self.prior_of(path)["M-8"]["post_quote"], "`src/b.py:3` Translated.")
+                self.assertEqual(gh.named("deletePullRequestReview"),
+                                 [{"pullRequestReviewId": "R_1"}])
+                self.assertEqual((gh.named("submitPullRequestReview"), gh.posts), ([], []))
+                gh.reply_error = None
+                result = mod.cmd_post(URL, path, None)
+                self.assertEqual((result["replies"], result["confirmed"]), (1, True))
 
 
 EARLIER = "e" * 40
@@ -3484,7 +3083,7 @@ class SinceDraft(Base):
         gh = self.fake()
         self.draft()
         gh.merge_base = "d" * 40
-        mod.cmd_post(URL, os.path.join(self.dir, "draft.jsonl"), None)
+        self.preview_and_post(os.path.join(self.dir, "draft.jsonl"))
         self.assertEqual(len(gh.named("addPullRequestReview")), 1)
 
 
@@ -3739,7 +3338,8 @@ class PostedContext(PriorBase):
     def gate_review(self, gh, n, lang, states, overview=""):
         """A gate review of the viewer, as it goes out, with the earlier findings in `states`."""
         draft = {"lang": lang, "head_sha": HEAD, "findings": [], "overview": overview, "prior": [
-            {"id": fid, "state": state, "blocking": True, "checked": True}
+            {"id": fid, "state": state, "blocking": True, "checked": True, "note": "",
+             "target": None}
             for fid, state in states.items()]}
         plan = {"verdict": "BLOCK", "label": "BLOCK", "post_label": "BLOCK", "conflict": False,
                 "selected": []}
@@ -3780,6 +3380,20 @@ class PostedContext(PriorBase):
                 result = self.prior("gate", {"M-1": {"state": "withdrawn"}})[0]
                 self.assertEqual((result["waived"], result["demoted"], result["open"]),
                                  ([], ["M-1"], ["M-1"]))
+
+    def test_a_reply_a_gate_review_holds_is_no_item_even_without_its_first_comment(self):
+        gh = self.fake()
+        self.local(gh)
+        self.gate_review(gh, 2, "en", {"M-1": "open"})
+        self.reply(gh, "💬 **Major M-1**: Not resolved.", comment_id=70, review_id=12)
+        self.assertEqual([i["key"] for i in self.collect("gate")[1][0]["items"]], ["review:12"])
+
+    def test_a_reply_a_gate_review_holds_backs_no_withdrawal_whatever_it_says(self):
+        gh = self.finding()
+        self.gate_review(gh, 2, "en", {"M-1": "open"})
+        self.reply(gh, "Let us drop this one.", review_id=12, stamp="02")
+        result = self.prior("gate", {"M-1": {"state": "withdrawn"}})[0]
+        self.assertEqual((result["waived"], result["demoted"]), ([], ["M-1"]))
 
     def test_the_context_reaches_the_finding_text_as_a_single_neutral_line(self):
         self.finding()
@@ -4091,7 +3705,7 @@ class PostedContext(PriorBase):
         self.assertIn("**Major M-1**", replies[0]["body"])
         self.assertIn("> `src/a.py:3` No expiry", replies[0]["body"])
         self.assertIn("> Bad log", replies[0]["body"])
-        mod.cmd_post(URL, self.worded_replies(), None)
+        self.preview_and_post(self.worded_replies())
         self.assertNotIn("<!--", gh.posts[-1][1]["body"])
         self.add_ids("review:9", "M-1")
         self.add_ids("issue_comment:8", "mi-1")
@@ -4241,7 +3855,8 @@ class PostedContext(PriorBase):
             {"id": 1, "state": "COMMENTED", "user": {"login": "me"},
              "body": f"<!-- hidden -->{long_body}"},
             {"id": 2, "state": "COMMENTED", "user": {"login": "me"}, "body": "<!-- hidden -->"},
-            {"id": 3, "state": "COMMENTED", "user": {"login": "rev"}, "body": "Theirs."}]
+            {"id": 3, "state": "COMMENTED", "user": {"login": "rev"}, "body": "Theirs."},
+            {"id": 4, "state": "COMMENTED", "user": {"login": "me"}, "body": "y" * 400}]
         place = {"path": "a", "line": 1}
         me = {"login": "me"}
         gh.review_comments = [
@@ -4249,7 +3864,7 @@ class PostedContext(PriorBase):
             {"id": 12, "user": me, "pull_request_review_id": 2, "body": "Two.", **place},
             {"id": 13, "user": me, "body": "Three.", **place},
             {"id": 14, "user": {"login": "rev"}, "pull_request_review_id": 3, "body": "?", **place},
-            {"id": 15, "user": me, "pull_request_review_id": 1, "in_reply_to_id": 14,
+            {"id": 15, "user": me, "pull_request_review_id": 4, "in_reply_to_id": 14,
              "body": "Four.", **place}]
         gh.issue_comments = [{"id": 8, "user": me, "body": "Issue."}]
         _, batches = self.collect()
@@ -4257,7 +3872,7 @@ class PostedContext(PriorBase):
         self.assertEqual(items["thread:11"]["review_opening"], long_body[:300])
         self.assertEqual(items["thread:12"]["review_opening"], "")
         self.assertEqual(items["thread:13"]["review_opening"], "")
-        self.assertEqual(items["thread:15"]["review_opening"], long_body[:300])
+        self.assertEqual(items["thread:15"]["review_opening"], "y" * 300)
         self.assertNotIn("review_opening", items["review:1"])
         self.assertNotIn("review_opening", items["issue_comment:8"])
 
@@ -4899,70 +4514,88 @@ class PostFailure(Base):
 
     def test_a_submit_that_went_through_counts_as_posted(self):
         gh, path = self.posting(submit_applies=True)
-        result = mod.cmd_post(URL, path, None)
+        result = self.preview_and_post(path)
         self.assertEqual(result["review_url"], f"{URL}#pullrequestreview-1")
         self.assertEqual(result["recovered_from"], "submit refused")
         self.assertEqual(gh.named("deletePullRequestReview"), [])
         with self.assertRaisesRegex(mod.Error, "already"):
             mod.cmd_post(URL, path, None)
 
-    def test_a_failed_delete_keeps_the_original_error(self):
+    def test_a_failed_delete_leaves_the_outcome_unknown(self):
         _, path = self.posting(fail_delete=True)
-        with self.assertRaisesRegex(mod.Error, "submit refused.*could not be deleted"):
-            mod.cmd_post(URL, path, None)
+        with self.assertRaisesRegex(mod.Error, "submit refused.*unknown.*Can not delete"):
+            self.preview_and_post(path)
+        self.assertEqual(load(path)["review_id"], "R_1")
+
+    def test_a_review_gone_after_a_failure_is_forgotten(self):
+        gh, path = self.posting(state_queue=[mod.Rejected("gone", {"NOT_FOUND"})])
+        with self.assertRaisesRegex(mod.Error, "submit refused.*nothing was posted"):
+            self.preview_and_post(path)
+        self.assertEqual(gh.named("deletePullRequestReview"), [])
+        self.assertNotIn("review_id", load(path))
 
     def test_an_unknown_outcome_refuses_a_second_post(self):
         gh, path = self.posting(fail_state=True)
-        with self.assertRaisesRegex(mod.Error, "submit refused.*unknown.*check"):
-            mod.cmd_post(URL, path, None)
+        with self.assertRaisesRegex(mod.Error, "submit refused.*unknown.*check.*discard.*run the "
+                                               "skill again from the start"):
+            self.preview_and_post(path)
         self.assertEqual(gh.named("deletePullRequestReview"), [])
-        with self.assertRaisesRegex(mod.Error, "already"):
+        with self.assertRaisesRegex(mod.Error, "unknown"):
             mod.cmd_post(URL, path, None)
+        self.assertEqual(len(gh.named("addPullRequestReview")), 1)
 
     def test_a_state_that_cannot_be_read_counts_as_unknown(self):
         for answer in ("not json", '{"data": null}', '{"errors": []}'):
             gh, path = self.posting(state_answer=answer)
             with self.assertRaisesRegex(mod.Error, "submit refused.*unknown.*check"):
-                mod.cmd_post(URL, path, None)
+                self.preview_and_post(path)
             self.assertEqual(gh.named("deletePullRequestReview"), [])
-            with self.assertRaisesRegex(mod.Error, "already"):
-                mod.cmd_post(URL, path, None)
+            self.assertEqual(load(path)["review_id"], "R_1")
 
     def test_a_failed_add_says_what_to_do_and_deletes_nothing(self):
-        gh, path = self.posting(fail_add=True)
-        with self.assertRaisesRegex(mod.Error, "add refused.*pending review.*GitHub"):
-            mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.named("deletePullRequestReview"), [])
+        for error in (mod.Error("add refused"), ValueError("add refused")):
+            gh, path = self.posting(fail_add=error)
+            with self.assertRaisesRegex(mod.Error, "add refused.*nothing was posted.*pending review"
+                                                   ".*discard it on GitHub"):
+                self.preview_and_post(path)
+            self.assertEqual(gh.named("deletePullRequestReview"), [])
+            self.assertNotIn("review_id", load(path))
 
     def interrupted(self):
-        """A draft whose run stopped after creating its pending review."""
+        """A previewed draft whose run stopped after creating its pending review."""
         gh = self.fake()
         self.draft()
         path = os.path.join(self.dir, "draft.jsonl")
+        self.preview(path)
         draft = load(path)
         draft["review_id"] = "R_1"
         self.save(draft)
         return gh, path
 
-    def test_a_failed_write_after_a_submit_does_not_send_it_again(self):
+    def test_a_failed_write_of_the_review_id_leaves_no_pending_review(self):
         gh = self.fake()
         self.draft()
         path = os.path.join(self.dir, "draft.jsonl")
-        real_write = mod.write_post_file
+        self.preview(path)
+        real_write, failures = mod.write_post_file, [OSError("disk full")]
 
         def write(target, data):
-            if data.get("posted"):
-                raise OSError("disk full")
+            if failures:
+                raise failures.pop()
             real_write(target, data)
 
         with mock.patch.object(mod, "write_post_file", write):
-            with self.assertRaisesRegex(OSError, "disk full"):
+            with self.assertRaisesRegex(mod.Error, "disk full.*nothing was posted"):
                 mod.cmd_post(URL, path, None)
-        self.assertEqual(load(path)["review_id"], "R_1")
-        with self.assertRaisesRegex(mod.Error, "already.*pullrequestreview-1"):
+        self.assertEqual(gh.named("deletePullRequestReview"), [{"pullRequestReviewId": "R_1"}])
+        self.assertEqual(gh.named("submitPullRequestReview"), [])
+
+    def test_a_rerun_after_the_review_went_out_names_it_even_when_closed(self):
+        gh, path = self.interrupted()
+        gh.review_state, gh.view = "CHANGES_REQUESTED", view(state="CLOSED")
+        with self.assertRaisesRegex(mod.Error, "already posted.*pullrequestreview-1"):
             mod.cmd_post(URL, path, None)
-        self.assertEqual(len(gh.named("submitPullRequestReview")), 1)
-        self.assertTrue(load(path)["posted"])
+        self.assertEqual(gh.mutations, [])
 
     def test_a_rerun_clears_the_pending_review_of_a_stopped_run(self):
         gh, path = self.interrupted()
@@ -4987,7 +4620,7 @@ class PostFailure(Base):
             with self.assertRaisesRegex(mod.Error, "unknown"):
                 mod.cmd_post(URL, path, None)
             self.assertEqual(gh.mutations, [])
-            self.assertFalse(load(path)["posted"])
+            self.assertEqual(load(path)["review_id"], "R_1")
 
     def test_a_rerun_sends_nothing_on_a_refusal_other_than_not_found(self):
         for types in ({"UNPROCESSABLE"}, {"NOT_FOUND", "UNPROCESSABLE"}, set()):
@@ -4996,7 +4629,6 @@ class PostFailure(Base):
             with self.assertRaisesRegex(mod.Error, "unknown"):
                 mod.cmd_post(URL, path, None)
             self.assertEqual(gh.mutations, [])
-            self.assertFalse(load(path)["posted"])
             self.assertEqual(load(path)["review_id"], "R_1")
 
     def test_a_rejection_keeps_the_error_types(self):
@@ -5007,36 +4639,45 @@ class PostFailure(Base):
     def test_a_rerun_stops_when_the_pending_review_cannot_be_deleted(self):
         gh, path = self.interrupted()
         gh.fail_delete = True
-        with self.assertRaisesRegex(mod.Error, "could not be deleted.*GitHub"):
+        with self.assertRaisesRegex(mod.Error, "unknown.*discard.*run the skill again"):
             mod.cmd_post(URL, path, None)
         self.assertEqual(gh.named("addPullRequestReview"), [])
 
     def test_a_pending_review_a_failure_deleted_is_not_read_again(self):
         _, path = self.posting()
         with self.assertRaisesRegex(mod.Error, "submit refused"):
-            mod.cmd_post(URL, path, None)
+            self.preview_and_post(path)
         self.assertNotIn("review_id", load(path))
 
-    def past_the_limit(self, selected):
+    def past_the_limit(self, selected, limit, error, fail_threads=()):
         self.addCleanup(setattr, mod, "BODY_LIMIT", mod.BODY_LIMIT)
         gh = self.fake()
+        gh.fail_threads = set(fail_threads)
         _, draft = self.draft()
         for f in draft["findings"]:
             f["selected"] = f["id"] == selected
         path = self.save(draft)
-        mod.BODY_LIMIT = 10
-        with self.assertRaisesRegex(mod.Error, "limit"):
+        self.preview(path)
+        mod.BODY_LIMIT = limit
+        with self.assertRaisesRegex(mod.Error, error):
             mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.named("submitPullRequestReview"), [])
-        self.assertEqual(gh.named("deletePullRequestReview"), [{"pullRequestReviewId": "R_1"}])
         return gh
 
-    def test_a_review_body_past_the_limit_leaves_no_pending_review(self):
-        self.past_the_limit("M-2")
+    def test_a_review_body_past_the_limit_is_refused_before_anything_is_created(self):
+        self.assertEqual(self.past_the_limit("M-2", 40, "body is .*limit").mutations, [])
 
-    def test_an_inline_comment_past_the_limit_leaves_no_pending_review(self):
-        gh = self.past_the_limit("C-1")
-        self.assertEqual(gh.named("addPullRequestReviewThread"), [])
+    def test_an_inline_comment_past_the_limit_is_refused_before_anything_is_created(self):
+        self.assertEqual(self.past_the_limit("C-1", 40, "C-1 is .*limit").mutations, [])
+
+    def test_a_body_a_moved_finding_takes_past_the_limit_leaves_no_pending_review(self):
+        self.fake()
+        _, draft = self.draft()
+        finding = draft["findings"][0]
+        limit = len(mod.finding_block(mod.comment_view(finding, True), "ja", False))
+        gh = self.past_the_limit(finding["id"], limit, "body is .*limit.*nothing was posted",
+                                 {("src/a.py", "LINE"), ("src/a.py", "FILE")})
+        self.assertEqual(gh.named("submitPullRequestReview"), [])
+        self.assertEqual(gh.named("deletePullRequestReview"), [{"pullRequestReviewId": "R_1"}])
 
     def test_an_unexpected_exception_deletes_the_pending_review(self):
         gh = self.fake()
@@ -5047,8 +4688,8 @@ class PostFailure(Base):
 
         self.addCleanup(setattr, mod, "add_thread", mod.add_thread)
         mod.add_thread = broken
-        with self.assertRaises(TypeError):
-            mod.cmd_post(URL, self.save(draft), None)
+        with self.assertRaisesRegex(mod.Error, "broken; nothing was posted"):
+            self.preview_and_post(self.save(draft))
         self.assertEqual(gh.named("deletePullRequestReview"), [{"pullRequestReviewId": "R_1"}])
 
 
@@ -5217,7 +4858,7 @@ class Wording(Base):
         _, path = self.raw_draft()
         self.fully_worded(path)
         result, _ = self.preview(path)
-        self.assertEqual(result["post_differs"], ["C-1", "M-1", "mi-1"])
+        self.assertEqual(result["post_differs"], ["C-1", "M-1", "mi-1", "body"])
 
     def test_preview_names_nothing_when_the_wording_is_the_same(self):
         _, path = self.raw_draft()
@@ -5237,7 +4878,7 @@ class Wording(Base):
             finding["selected"] = finding["id"] == "M-1"
         self.save(draft)
         result, _ = self.preview(path)
-        self.assertEqual(result["post_differs"], ["M-1"])
+        self.assertEqual(result["post_differs"], ["M-1", "body"])
 
     def test_preview_names_an_earlier_finding_whose_note_goes_out_translated(self):
         self.fake()
@@ -5303,7 +4944,7 @@ class Wording(Base):
             for f in draft["findings"] if f["selected"]]})
         mod.cmd_wording(URL, path)
         gh = mod.run
-        mod.cmd_post(URL, path, None)
+        self.preview_and_post(path)
         line = next(t for t in gh.named("addPullRequestReviewThread") if t["subjectType"] == "LINE")
         self.assertIn("null を参照", line["body"])
         self.assertIn("要約 C-1", line["body"])
@@ -5318,13 +4959,13 @@ class Wording(Base):
             for f in draft["findings"] if f["selected"]]})
         mod.cmd_wording(URL, path)
         gh = mod.run
-        mod.cmd_post(URL, path, None)
+        self.preview_and_post(path)
         line = gh.named("addPullRequestReviewThread")[0]["body"]
         self.assertIn("ask @mallory", line)
 
     def test_earlier_gate_notes_are_posted_translated(self):
         gh = self.fake()
-        gh.objects = {"repos/acme/app/pulls/comments/5": THREAD_5}
+        gh.threads = [(False, 5)]
         self.save({"findings": [{"id": "M-7", "target": {"kind": "thread", "id": 5}}]},
                   "prior.jsonl")
         prior = os.path.join(self.dir, "prior.md")
@@ -5345,8 +4986,8 @@ class Wording(Base):
         self.assertIn("Merge gate: BLOCK", body)
         self.assertIn("💬 **M-7** · blocking: not resolved", body)
         self.assertNotIn("still broken", body)
-        self.assertEqual([b["body"] for _, b in gh.posts],
-                         [f"💬 **Major M-7**: Not resolved at {HEAD[:mod.SHORT_SHA]}. still broken"])
+        self.assertEqual(gh.replies(), {
+            "T_5": f"💬 **Major M-7**: Not resolved at {HEAD[:mod.SHORT_SHA]}. still broken"})
 
     def test_categories_go_out_translated(self):
         _, path = self.raw_draft()
@@ -5392,7 +5033,7 @@ class Wording(Base):
         mod.cmd_wording(URL, path)
         result, preview = self.preview(path)
         self.assertIn(f"{HEAD[:mod.SHORT_SHA]}\n\n差分全体を確認した。", preview)
-        self.assertEqual(result["post_differs"], ["overview"])
+        self.assertEqual(result["post_differs"], ["body"])
         gh = mod.run
         mod.cmd_post(URL, path, None)
         self.assertEqual(gh.named("submitPullRequestReview")[0]["body"],
@@ -5441,7 +5082,7 @@ class Wording(Base):
         path = self.save({"comment_lang": "en", "replies": [
             {"kind": "thread", "target_id": 1, "finding_ids": ["M-1"], "body": "修正しました",
              "post_body": "Fixed"}]}, "replies.jsonl")
-        mod.cmd_post(URL, path, None)
+        self.preview_and_post(path)
         self.assertEqual(gh.posts[0][1]["body"], "**Major M-1**: Fixed")
 
     def test_reply_wording_out_of_range_is_refused(self):
@@ -5457,7 +5098,7 @@ class Wording(Base):
         with none.
         """
         gh = self.fake()
-        gh.objects = {"repos/acme/app/pulls/comments/5": THREAD_5}
+        gh.threads = [(False, 5)]
         self.save({"findings": [{"id": "M-7", "target": {"kind": "thread", "id": 5}}]},
                   "prior.jsonl")
         prior = os.path.join(self.dir, "prior.md")
@@ -5510,7 +5151,7 @@ class Wording(Base):
         posted = read_text(result["post_preview_path"])
         self.assertIn("Rewritten C-1", posted)
         self.assertNotIn("書き直し C-1", posted)
-        self.assertEqual(result["post_differs"], ["C-1", "M-1", "mi-1"])
+        self.assertEqual(result["post_differs"], ["C-1", "M-1", "mi-1", "body"])
         gh = mod.run
         mod.cmd_post(URL, path, None)
         line = next(t for t in gh.named("addPullRequestReviewThread") if t["subjectType"] == "LINE")
@@ -5533,9 +5174,9 @@ class Wording(Base):
         mod.cmd_post(URL, path, None)
         body = gh.named("submitPullRequestReview")[0]["body"]
         self.assertNotIn("修正がまだ届いていません。", body)
-        self.assertEqual([b["body"] for _, b in gh.posts],
-                         [f"💬 **Major M-7**: {HEAD[:mod.SHORT_SHA]} では未解決です。 "
-                          "修正がまだ届いていません。"])
+        self.assertEqual(gh.replies(), {
+            "T_5": f"💬 **Major M-7**: {HEAD[:mod.SHORT_SHA]} では未解決です。 "
+                   "修正がまだ届いていません。"})
 
     def test_a_rewrite_that_would_change_what_the_preview_means_is_refused(self):
         _, path = self.prior_draft()
@@ -5641,9 +5282,9 @@ class Wording(Base):
                           "than the draft's for M-9")
         with self.assertRaisesRegex(mod.Error, error):
             mod.cmd_preview(URL, path)
-        self.assertNotIn("previewed_verdict", load(path))
+        self.assertNotIn("previewed", load(path))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "draft-preview.md")))
-        with self.assertRaisesRegex(mod.Error, error):
+        with self.assertRaisesRegex(mod.Error, "preview it again"):
             mod.cmd_post(URL, path, None)
         self.assertEqual(gh.mutations, [])
 
@@ -5658,9 +5299,11 @@ class Wording(Base):
         draft = load(path)
         draft["overview"] = "確認しました。\n- ✅ **M-7** · non-blocking"
         self.save(draft)
+        with self.assertRaisesRegex(mod.Error, "preview it again"):
+            mod.cmd_post(URL, path, None)
         with self.assertRaisesRegex(mod.Error, "the review body, as previewed, would show other "
                                                "blocking marks than the draft's for M-7"):
-            mod.cmd_post(URL, path, None)
+            mod.cmd_preview(URL, path)
         self.assertEqual(gh.mutations, [])
 
     def test_a_mark_in_code_is_not_read_back(self):
@@ -5972,6 +5615,7 @@ class Remote(Base):
         path = self.reply_file({"kind": "thread", "target_id": 1, "body": "a"})
         mod.cmd_comments(url, self.dir)
         mod.cmd_raised(url, self.dir)
+        mod.cmd_preview(url, path)
         mod.cmd_post(url, path, None)
         calls = [c for c in gh.calls if c[0] == "gh"]
         self.assertTrue(any("graphql" in c for c in calls))
@@ -6413,7 +6057,7 @@ class Layout(PriorBase):
                          ["meta", "comment", "comment", "other", "own_outside"])
         self.assertEqual(line_types(os.path.join(self.dir, "posted", "batch-1.jsonl")),
                          ["meta", "item", "item", "conversation", "conversation"])
-        self.assertEqual(json_lines(path)[0], {"type": "meta", "comment_lang": "en"})
+        self.assertEqual(list(json_lines(path)[0]), ["type", "comment_lang", "previewed"])
         self.assertEqual(line_types(path), ["meta", "reply"])
 
     def test_the_files_of_a_gate_and_a_respond_run(self):
@@ -6448,7 +6092,6 @@ class Layout(PriorBase):
         self.assertEqual(line_types(os.path.join(self.dir, "fix-commits.jsonl")),
                          ["meta", "commit"])
         self.assertEqual(line_types(draft), ["meta", *["finding"] * 6, "prior", "waived"])
-        self.assertEqual(load(draft)["previewed_verdict"], "BLOCK")
 
     def test_line_separators_in_comments_stay_in_their_records(self):
         text = "a\u2028b\u2029c\u0085d"
@@ -6553,7 +6196,7 @@ class Layout(PriorBase):
         mod.write_post_file(replies, {"comment_lang": "en", "replies": []})
         self.assertEqual(json_lines(draft), [{"type": "meta", "url": URL, "kind": "gate"}])
         self.assertEqual(json_lines(replies), [{"type": "meta", "comment_lang": "en"}])
-        self.assertEqual(mod.read_post_file(draft), {**empty, "replies": []})
+        self.assertEqual(mod.read_post_file(draft), empty)
         self.assertEqual(mod.read_post_file(replies), {"comment_lang": "en", "replies": []})
         stray = {"comment_lang": "en", "findings": [], "replies": []}
         mod.write_post_file(replies, stray)
@@ -6570,12 +6213,11 @@ class Layout(PriorBase):
         result, _ = self.preview(path)
         self.assertEqual(result["verdict"], "PASS")
         self.assertEqual(line_types(path), ["meta"])
-        self.assertEqual(load(path)["previewed_verdict"], "PASS")
 
     def test_a_failed_write_leaves_the_file_as_it_was(self):
         path = os.path.join(self.dir, "draft.jsonl")
         draft = {"url": URL, "kind": "review", "findings": [{"id": "mi-1", "selected": True}],
-                 "prior": [], "waived": [], "replies": []}
+                 "prior": [], "waived": []}
         mod.write_post_file(path, draft)
         with self.assertRaises(TypeError):
             mod.write_lines(path, [{"type": "meta", "url": URL, "kind": "review"},
