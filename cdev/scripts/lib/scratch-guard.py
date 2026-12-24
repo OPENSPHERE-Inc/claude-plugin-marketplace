@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""scratch-guard.py — single implementation of the .claude/tmp/ containment check.
+"""scratch-guard.py — single implementation of the .claude/tmp/ containment check
+and of the lookup of the working tree that holds it.
 
 Usage: python3 scratch-guard.py [-p|-w] <path>
+       python3 scratch-guard.py --main-root
 
 Prints the normalized path on stdout and exits 0 when <path> stays under
 .claude/tmp/ of the current directory (printed relative to it) or, for an
@@ -15,6 +17,12 @@ resolves inside .claude/tmp/ (an ancestor resolving outside exits 1, so a
 follow-up mkdir -p cannot escape). With -w the final component is
 resolved as well (following even a dangling symlink), so a symlinked entry
 cannot redirect a file write outside .claude/tmp/; use it for write targets.
+
+With --main-root prints, spelled as git prints it, the root of the
+repository's main working tree, or the root of the current working tree when
+git names no main one (a bare repository, or a linked worktree of a submodule
+or of a repository with a separate git directory). Exits 1 outside a working
+tree. The current directory may be a subdirectory of the working tree.
 """
 
 import os
@@ -24,6 +32,10 @@ from pathlib import Path
 
 SCRATCH_ROOT = Path(".claude/tmp")
 SYMLINK_RULE = ".claude, .claude/tmp, and .claude/worktrees must not be symlinks"
+
+
+class GitError(Exception):
+    pass
 
 
 def fail(message):
@@ -78,35 +90,60 @@ def is_worktree(path):
         return False
 
 
-def worktree_roots():
-    # A session switched into a linked worktree still keeps its scratch files
-    # in the working tree it was launched from.
+def git_lines(*args):
+    # git ends lines with "\n" alone; a path may hold what str.splitlines() also splits on.
     git = executable("git")
     if git is None:
-        return
+        raise GitError("git not found on PATH")
     try:
-        listing = subprocess.run(
-            [git, "worktree", "list", "--porcelain"],
-            capture_output=True,
-            check=True,
-        ).stdout.decode("utf-8", "surrogateescape")
-    except (OSError, subprocess.CalledProcessError):
-        return
-    # Bare entries, prunable entries, and entries without a .git entry (a
-    # locked worktree that was removed, even if its directory was recreated)
-    # are not working trees.
-    root, usable = None, True
-    for line in listing.splitlines() + [""]:
+        proc = subprocess.run([git, *args], capture_output=True)
+    except OSError as e:
+        raise GitError(f"git could not be run: {e}") from None
+    if proc.returncode != 0:
+        raise GitError(proc.stderr.decode("utf-8", "replace").strip()
+                       or f"git {args[0]} exited with {proc.returncode}")
+    return proc.stdout.decode("utf-8", "surrogateescape").removesuffix("\n").split("\n")
+
+
+def worktree_entries():
+    # Yields (root, usable) per entry, the main working tree's first and root as git spells
+    # it. Bare entries, prunable entries, and entries without a .git entry (a locked worktree
+    # that was removed, even if its directory was recreated) are not usable working trees.
+    root, listed = None, True
+    for line in git_lines("worktree", "list", "--porcelain") + [""]:
         if not line:
-            if root is not None and usable:
-                path = Path(to_windows_drive_path(root))
-                if is_worktree(path):
-                    yield path
-            root, usable = None, True
+            if root is not None:
+                yield root, listed and is_worktree(Path(to_windows_drive_path(root)))
+            root, listed = None, True
         elif line.startswith("worktree "):
             root = line[len("worktree "):]
         elif line in ("bare", "prunable") or line.startswith("prunable "):
-            usable = False
+            listed = False
+
+
+def worktree_roots():
+    # A session switched into a linked worktree still keeps its scratch files
+    # in the working tree it was launched from.
+    try:
+        for root, usable in worktree_entries():
+            if usable:
+                yield Path(to_windows_drive_path(root))
+    except GitError:
+        return
+
+
+def main_root():
+    lines = git_lines("rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+    if len(lines) != 3:
+        raise GitError("a repository path containing a newline is not supported")
+    toplevel, git_dir, common_dir = lines
+    try:
+        if os.path.samefile(to_windows_drive_path(git_dir), to_windows_drive_path(common_dir)):
+            return toplevel
+    except OSError as e:
+        raise GitError(f"cannot compare the git directories: {e}") from None
+    root, usable = next(worktree_entries(), (None, False))
+    return root if usable else toplevel
 
 
 def locate(target, raw):
@@ -208,6 +245,15 @@ def guard(mode, raw):
 def main(argv):
     mode = None
     args = list(argv)
+    if args and args[0] == "--main-root":
+        if len(args) != 1:
+            return fail("--main-root takes no argument")
+        try:
+            root = main_root()
+        except GitError as e:
+            return fail(str(e))
+        sys.stdout.buffer.write((root + "\n").encode("utf-8", "surrogateescape"))
+        return 0
     if args and args[0] in ("-p", "-w"):
         mode = args.pop(0)
     if len(args) != 1 or not args[0]:

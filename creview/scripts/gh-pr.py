@@ -45,16 +45,17 @@ read, so that some of the threads left in can be resolved ones.
 An in-place working tree with uncommitted changes to tracked files (outside
 .claude/tmp and .claude/worktrees) is an error.
 
-checkout: adds a detached worktree under .claude/worktrees/ of the current
-working tree (a symlinked .claude or .claude/worktrees is an error), checks the
-PR head out in it with git hooks and the configured
-filter drivers disabled, Git LFS smudging skipped, and symbolic links checked
-out as plain files marked skip-worktree (so that git under core.symlinks=true
-sees no type change in them), confirms its HEAD is the head fetch recorded, and
-prints a JSON object with main_root and worktree_path. Without --trust, the
-checkout leaves out every file and directory named like one of AGENT_FILES, in
-any letter case and at any depth, and fails when the file system still resolves
-one of those names in a directory of the worktree.
+checkout: adds a detached worktree under .claude/worktrees/ of the main working
+tree, or of the current one when scratch-guard.py --main-root finds no main one
+(a symlinked .claude or .claude/worktrees is an error), checks the PR head out
+in it with git hooks and the configured filter drivers disabled, Git LFS
+smudging skipped, and symbolic links checked out as plain files marked
+skip-worktree (so that git under core.symlinks=true sees no type change in
+them), confirms its HEAD is the head fetch recorded, and prints a JSON object
+with main_root and worktree_path. Without --trust, the checkout leaves out every
+file and directory named like one of AGENT_FILES, in any letter case and at any
+depth, and fails when the file system still resolves one of those names in a
+directory of the worktree.
 A failed checkout removes the worktree it added.
 
 doc-checkout: reads the header bullets of a review document (the lines before
@@ -82,26 +83,27 @@ worktree_path (null in place), branch (the branch worked on, null on a detached
 HEAD), and merge_base (the PR bullet's, or null).
 
 remove: removes a worktree that checkout or doc-checkout added
-(<main_root>/.claude/worktrees/creview-pr-<number>-<timestamp> or
-creview-branch-<timestamp>; any other path is an error), a PR worktree with git
-hooks and the configured filter drivers disabled, and its parent directory when
-left empty. With --discard, a PR worktree is removed with --force, keeping
-nothing in it and examining neither its changes nor its symbolic links; when
-that fails, the error says not to run git in it and to remove it with git
-worktree remove --force. --discard does nothing to a creview-branch worktree.
-Otherwise a worktree with uncommitted changes, including changes to the
-symbolic links a PR worktree holds as plain files, is kept, and the exit status
-is 1. So is a PR worktree with such a link it cannot examine (on Windows, a path
-that is not UTF-8 or is past MAX_PATH), and so is a worktree with initialized
-submodules, which git refuses to remove; its error then says to check the
-worktree and remove it with git worktree remove --force. A kept PR worktree's
-error says instead not to run git in it, to copy out what to keep, and to
-remove it with git worktree remove --force.
+(creview-pr-<number>-<timestamp> or creview-branch-<timestamp> directly under
+.claude/worktrees/ of the main working tree or of the current one; any other
+path is an error), a PR worktree with git hooks and the configured filter
+drivers disabled, and its parent directory when left empty. With --discard, a PR
+worktree is removed with --force, keeping nothing in it and examining neither
+its changes nor its symbolic links; when that fails, the error says not to run
+git in it and to remove it with git worktree remove --force. --discard does
+nothing to a creview-branch worktree. Otherwise a worktree with uncommitted
+changes, including changes to the symbolic links a PR worktree holds as plain
+files, is kept, and the exit status is 1. So is a PR worktree with such a link
+it cannot examine (on Windows, a path that is not UTF-8 or is past MAX_PATH),
+and so is a worktree with initialized submodules, which git refuses to remove;
+its error then says to check the worktree and remove it with git worktree remove
+--force. A kept PR worktree's error says instead not to run git in it, to copy
+out what to keep, and to remove it with git worktree remove --force.
 
 Exits 1 with an error message on stderr on any failure.
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -215,6 +217,17 @@ def run(cmd, cwd=None, env=None, ok=(0,), input=None, text=True):
         stderr = proc.stderr if text else proc.stderr.decode("utf-8", "replace")
         raise Error(stderr.strip() or f"{' '.join(cmd[:2])} exited with {proc.returncode}")
     return proc.stdout
+
+
+def main_working_tree():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "scratch-guard.py")
+    spec = importlib.util.spec_from_file_location("scratch_guard", path)
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    try:
+        return guard.main_root()
+    except guard.GitError as e:
+        raise Error(str(e)) from None
 
 
 def sha(value, what):
@@ -816,7 +829,7 @@ def worktrees_dir(main_root):
 
 def add_checkout(number, trust, populate, branch=None):
     # populate(path, env) fills the worktree git adds with --no-checkout.
-    main_root = run(["git", "rev-parse", "--show-toplevel"]).strip()
+    main_root = main_working_tree()
     path = f"{worktrees_dir(main_root)}/creview-pr-{number}-{time.strftime('%Y%m%d-%H%M%S')}"
     if os.path.lexists(path):
         raise Error(f"worktree path already exists: {path}")
@@ -869,7 +882,7 @@ def checkout_branch(number, branch, trust):
 
 
 def branch_worktree(branch):
-    main_root = run(["git", "rev-parse", "--show-toplevel"]).strip()
+    main_root = main_working_tree()
     path = f"{worktrees_dir(main_root)}/creview-branch-{time.strftime('%Y%m%d-%H%M%S')}"
     if os.path.lexists(path):
         raise Error(f"worktree path already exists: {path}")
@@ -1086,9 +1099,11 @@ def discard_pr_worktree(path, main_root, no_hooks, env):
 def cmd_remove(path, *options):
     if options not in ((), ("--discard",)):
         raise Error(f"unknown remove option: {' '.join(options)}")
-    main_root = run(["git", "rev-parse", "--show-toplevel"]).strip()
     parent, _, name = path.rpartition("/")
-    if parent != f"{main_root}/.claude/worktrees":
+    top = run(["git", "rev-parse", "--show-toplevel"]).strip()
+    main_root = next((root for root in (main_working_tree(), top)
+                      if parent == f"{root}/.claude/worktrees"), None)
+    if main_root is None:
         name = ""
     if BRANCH_WORKTREE_RE.fullmatch(name):
         worktree_remove(path)
