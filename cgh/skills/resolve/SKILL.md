@@ -1,7 +1,7 @@
 ---
 name: resolve
 description: Verify against the code the findings the user raised on a GitHub pull request given by URL, whether /cgh:review posted them or the user wrote them by hand, then, on the user's instruction, reply to each with the result and the commit it was checked at. Use when the user asks to check whether the author addressed the review they posted.
-allowed-tools: Skill, Agent, Read, Write, Edit, Glob, Grep, Bash(mkdir:*), Bash(git rev-parse:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*)
+allowed-tools: Skill, Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(git rev-parse:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # Posted Review Verification

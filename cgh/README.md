@@ -14,10 +14,14 @@ The plugin never approves, merges, pushes, or marks a thread resolved.
   repository as a remote. The skills refuse a pull request of any other repository.
 - A pull request that is open when the skill starts. When it is merged after you push,
   `/cgh:respond` can still post its replies.
-- A session started at the repository root.
-- A project whose `.claude`, `.claude/tmp`, and `.claude/worktrees` are not symbolic links, even
-  ones pointing inside the project: the bundled scripts refuse them with an error. To share
-  configuration across working trees, keep it in `~/.claude/` instead.
+- A session started at the repository root. It can be the root of a linked worktree: the review
+  documents and the other files of the run still go to the main working tree's `.claude/tmp/`,
+  which the session must be able to write to. See
+  [Starting in a linked worktree](../creview/README.md#starting-in-a-linked-worktree) in the
+  creview README.
+- A main working tree whose `.claude`, `.claude/tmp`, and `.claude/worktrees` are not symbolic
+  links, even ones pointing inside the project: the bundled scripts refuse them with an error. To
+  share configuration across working trees, keep it in `~/.claude/` instead.
 
 ## Skills
 

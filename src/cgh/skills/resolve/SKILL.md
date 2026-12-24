@@ -1,7 +1,7 @@
 ---
 name: resolve
 description: URL で指定された GitHub プルリクエストにユーザーが挙げた指摘を、/cgh:review の投稿か手書きかを問わずコードに照らして検証し、ユーザーの指示を受けて、結果と確認したコミットを各指摘に返信する。投稿したレビューに作者が対応したか確認するよう求められたときに使う。
-allowed-tools: Skill, Agent, Read, Write, Edit, Glob, Grep, Bash(mkdir:*), Bash(git rev-parse:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*)
+allowed-tools: Skill, Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(git rev-parse:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # 投稿済みレビューの検証
