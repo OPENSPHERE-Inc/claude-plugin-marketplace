@@ -1,7 +1,7 @@
 ---
 name: coding
 description: Orchestrate a coding task end to end with a standing agent team using paired review cells — a design cell step, a coding cell step, and a QA gate. AI-facing prompt files also get a prompt-discipline self-check and compression in the coding cell and an interpretation test in the QA gate. Reviewers are auto-selected from the destination project agents. Use proactively when the user asks to implement a feature, build a change, or carry out a coding task in the repository, including creating or modifying an AI-facing prompt file in it (agent definition, SKILL.md, rule, slash command, or prompt template). Do not use it for a file outside the repository (such as under `~/.claude/`), for a small edit one agent can make directly (such as adding one item to a rule), for drafting a prompt that is not a file, or, without `--worktree`, on a working tree with uncommitted changes. Requires a runtime with background subagents (Agent run_in_background) and inter-agent messaging (SendMessage).
-allowed-tools: Agent, SendMessage, TaskStop, TodoWrite, Read, Write, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(grep:*), Bash(ls:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git status:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(git add:*), Bash(git commit:*), Bash(git reset -q), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/restore.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py:*)
+allowed-tools: Agent, ExitWorktree, SendMessage, TaskStop, TodoWrite, Read, Write, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(grep:*), Bash(ls:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git status:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(git add:*), Bash(git commit:*), Bash(git reset -q), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/restore.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # Multi-Agent Coding
@@ -38,11 +38,11 @@ The user supplies a coding task: a feature to implement, a change to make, or a 
 ### Output destination (`{design_dir}`)
 
 - When `--output` is given, that value.
-- Default when not given: `.claude/tmp/cdev-coding-{timestamp}-design/`. Do not place it under `{tmp_dir}` (that is removed in Step 5).
+- Default when not given: `{scratch_root}/.claude/tmp/cdev-coding-{timestamp}-design/`. Do not place it under `{tmp_dir}` (that is removed in Step 5).
 
 ### Result file (`--result`)
 
-Write the file with the Write tool as one JSON object on a single line, replacing an existing file and creating its parent directory if missing; when the file exists, Read it first, since Write refuses to replace a file this session has not Read. Write it in Step 5 step 5, and also before ending at every exit that does not reach Step 5 — the aborts under § Requirements and § Trust premise, and each termination in Step 1 — after the teardown when the exit follows the worktree setup. Write nothing while `.claude` or `.claude/tmp` is a symlink: at an exit before the `del-tmp.sh` of Step 1 step 5 has passed, run `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry {tmp_dir}` first, fixing `{timestamp}` at that point when the exit comes before Step 1, and write only when it exits zero, otherwise showing its error on the console and ending. Validate the written file with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py {path}`; on an error, fix it and validate once more. When the write or the second validation fails, show the error on the console and change nothing else.
+Write the file with the Write tool as one JSON object on a single line, replacing an existing file and creating its parent directory if missing; when the file exists, Read it first, since Write refuses to replace a file this session has not Read. Write it in Step 5 step 5, and also before ending at every exit that does not reach Step 5 — the aborts under § Requirements and § Trust premise, and each termination in Step 1 — after the teardown when the exit follows the worktree setup. An exit that comes before Step 1 step 1 has followed `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md`, that of a session in a subdirectory included, follows it first; when that rule itself terminates the skill, write no result file. Write nothing while `.claude` or `.claude/tmp` is a symlink: at an exit before the `del-tmp.sh` of Step 1 step 5 has passed, run `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry {tmp_dir}` first, fixing `{timestamp}` at that point when the exit comes before Step 1, and write only when it exits zero, otherwise showing its error on the console and ending. Validate the written file with `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py {path}`; on an error, fix it and validate once more. When the write or the second validation fails, show the error on the console and change nothing else.
 
 ```json
 {"committed": true, "commit": "<sha>", "commit_count": 1, "commit_warning": null,
@@ -86,18 +86,18 @@ Design documents and finding descriptions are written in the user's chat languag
 
 ## Worktree (`--worktree`)
 
-Under `--worktree`, the sources are changed and committed only in a separate git worktree, and the main working tree's sources stay untouched. The `.claude/` the run uses — `{tmp_dir}`, the design documents, and the project agents / rules — is the main working tree's.
+Under `--worktree`, the sources are changed and committed only in a separate git worktree, and the sources of `{start_root}` and of the main working tree stay untouched. The `.claude/` the run uses — `{tmp_dir}`, the design documents, and the project agents / rules — is that of `{main_root}`.
 
 Setup:
 
 1. Run `${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh create {branch}` (`{branch}`: the option's value or its default). It prints `main_root=` / `worktree_path=` / `branch=` lines; hold all three. On a non-zero exit, show its error and terminate the skill.
-2. Move the session into the worktree with a Bash `cd {worktree_path}`; teammates spawned afterwards work there. Then, in a separate Bash call, confirm that `git rev-parse --show-toplevel` prints `{worktree_path}`; if it does not, the working directory did not persist — run the teardown and terminate. Until the teardown, run no other bare `cd`: it moves the working directory of the whole session and of every sub-agent launched afterwards. Reach another directory through a command's own option (e.g. `git -C dir`) or a subshell. Do not use `EnterWorktree` / `ExitWorktree`: their isolation rejects Write / Edit outside the worktree, including the main working tree's `.claude/tmp/`.
+2. Move the session into the worktree with a Bash `cd {worktree_path}`; teammates spawned afterwards work there. Then, in a separate Bash call, confirm that `git rev-parse --show-toplevel` prints `{worktree_path}`; if it does not, the working directory did not persist — run the teardown and terminate. Until the teardown, run no other bare `cd`: it moves the working directory of the whole session and of every sub-agent launched afterwards. Reach another directory through a command's own option (e.g. `git -C dir`) or a subshell. Apart from the `ExitWorktree` of `rules/scratch-root.md`, do not use `EnterWorktree` / `ExitWorktree`: their isolation rejects Write / Edit outside the worktree, including the main working tree's `.claude/tmp/`.
 
-Path base: resolve `{tmp_dir}`, the default `{design_dir}`, and a relative `--output`, `--handoff`, or `--result` against `{main_root}` after the setup. Before the setup, and throughout a run without `--worktree`, resolve them against the output of `git rev-parse --show-toplevel`, which is the path the setup prints as `main_root=`: this covers the `--handoff` check of Step 1 step 1 and a result file written on an exit there, a session in a subdirectory included. Pass the task specification to team-analysis as given; teammates resolve its paths against `{target_dir}` per `${CLAUDE_PLUGIN_ROOT}/rules/teammate.md`, where an absolute path outside `{target_dir}` stays a read-only reference. Without `--worktree`, `{main_root}` is `(none)`.
+Path base: with or without `--worktree`, `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` fixes `{start_root}` and `{scratch_root}` and the base of each path: `{tmp_dir}`, `{design_dir}`, and `--result` are its output paths, and `--handoff` its input file. Pass the task specification to team-analysis as given; teammates resolve its paths against `{target_dir}` per `${CLAUDE_PLUGIN_ROOT}/rules/teammate.md`, where an absolute path outside `{target_dir}` stays a read-only reference. Without `--worktree`, `{main_root}` is `(none)`, also when the session started in a linked worktree, which this run did not create.
 
 Teardown — on every exit after setup, after stopping the spawned teammates (Step 5 step 2):
 
-1. Return the session with a Bash `cd {main_root}`.
+1. Return the session with a Bash `cd '{start_root}'`.
 2. Run `${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh remove {worktree_path}`. It keeps a worktree with uncommitted changes and exits non-zero; report that worktree's path then.
 
 ## Team model
@@ -155,7 +155,7 @@ The leader holds only the roster (each teammate's name → agentType), the teamm
 ## Working directory
 
 ```
-{tmp_dir} = .claude/tmp/cdev-coding-{timestamp}/
+{tmp_dir} = {scratch_root}/.claude/tmp/cdev-coding-{timestamp}/
 {tmp_dir}/team.jsonl               ← team-analysis result (roster; read by the leader)
 {tmp_dir}/team-reassign.jsonl      ← team re-formation result (coders / writers / reviewers; read by the leader)
 {tmp_dir}/baseline-tree            ← pre-coding working-tree snapshot (baseline for the diff)
@@ -172,9 +172,9 @@ The design documents go to `{design_dir}/design-{slug}.md` (one design section p
 
 ## Step 1 — Form the team and pair
 
-1. If `git rev-parse --show-prefix` prints a non-empty value (the session is in a subdirectory of the repository), show an error that the skill requires a session started at the repository root and terminate the skill. Then, when `--team-tag` is not of the form § Options gives or `--handoff` is not an existing file, show an error and terminate the skill.
+1. If `git rev-parse --show-prefix` prints a non-empty value (the session is in a subdirectory of the repository), show an error that the skill requires a session started at the repository root and terminate the skill. Next follow `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md`, with its `plugin_root` variable = `${CLAUDE_PLUGIN_ROOT}`; the run creates a worktree under `--worktree`. Then, when `--team-tag` is not of the form § Options gives or `--handoff` is not an existing file, show an error and terminate the skill.
 2. Under `--worktree`, run the setup in § Worktree.
-3. Fix `{target_dir}`, the work target every teammate receives: `{worktree_path}` under `--worktree`, otherwise the output of `git rev-parse --show-toplevel`.
+3. Fix `{target_dir}`, the work target every teammate receives: `{worktree_path}` under `--worktree`, otherwise `{start_root}`.
 4. This skill operates only on a clean working tree: run `git status --porcelain -uall`, and if the output outside `.claude/tmp/`, outside `.claude/worktrees/`, outside the `--output` destination, and other than the `--handoff` and `--result` files is non-empty (staged, unstaged, or untracked entries exist), display an error message on the console and terminate the skill. These are excluded because design documents of past runs and the worktrees of `--worktree` runs remain there.
 5. Fix `{tmp_dir}` and `{design_dir}`. Before creating them, run `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry {tmp_dir}`, which refuses a symlinked `.claude`; on a non-zero exit, show its error and terminate the skill. Create them (`mkdir -p`). Then record the pre-coding baseline: `${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh snapshot {tmp_dir}/baseline-tree`, and with it `{start_head}`, the `HEAD` commit, and `{start_branch}`, the current branch (none on a detached `HEAD`).
 6. Console: `## Step 1 — Team formation`.
