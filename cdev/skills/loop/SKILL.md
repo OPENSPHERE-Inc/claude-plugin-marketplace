@@ -1,7 +1,7 @@
 ---
 name: loop
-description: Run a coding task through /cdev:coding and /creview:rounds as one pipeline without asking the user for decisions. When the review detects a divergence, the task goes back to /cdev:coding on the same branch; after the review, a post-mortem decides whether to finish or to start over from the start commit. Send-backs and restarts each stay within a limit. Use when the user names this skill or asks to take a coding task from implementation through review unattended. Requires the creview plugin, a runtime with background subagents (Agent run_in_background) and inter-agent messaging (SendMessage), and nested sub-agent spawning of depth 3 or more.
-allowed-tools: Skill, Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(git rev-parse:*), Bash(git branch:*), Bash(git check-ref-format:*), Bash(git status:*), Bash(git log:*), Bash(git show:*), Bash(git diff:*), Bash(git grep:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py paths:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py check:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py build:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*)
+description: Run a coding task through /cdev:coding and /creview:rounds as one pipeline without asking the user for decisions. When the review detects a divergence, the task goes back to /cdev:coding on the same branch; after the review, a post-mortem decides whether to finish or to start over from the start commit. Send-backs and restarts each stay within a limit. Use when the user names this skill or asks to take a coding task from implementation through review unattended. Start it directly, creating no branch or worktree first: a branch the user asks for, named or not, is passed to it as `--branch`. Requires the creview plugin, a runtime with background subagents (Agent run_in_background) and inter-agent messaging (SendMessage), and nested sub-agent spawning of depth 3 or more.
+allowed-tools: Skill, Agent, ExitWorktree, Read, Write, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(git rev-parse:*), Bash(git branch:*), Bash(git check-ref-format:*), Bash(git status:*), Bash(git log:*), Bash(git show:*), Bash(git diff:*), Bash(git grep:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py paths:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py check:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py build:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # Coding Loop
@@ -22,15 +22,17 @@ Run both skills inline in this session, never through a sub-agent: the `/cdev:co
 
 ## Input
 
-When the argument is `$ARGUMENTS`, interpret it as the coding task and options. `{task}` is the argument with the options of § Options removed; pass it unchanged to `/cdev:coding` in every cycle.
+When the argument is `$ARGUMENTS`, interpret it as the coding task and options. `{task}` is the argument with the options of § Options and any request for an output branch (`--branch`) removed; pass it to `/cdev:coding` in every cycle with the rest of its wording unchanged.
 
 ## Options
 
-- `--branch {name}` (default `cdev-loop-{timestamp}`) — The output branch's name, and the prefix of the work branches and turning points (§ Names and paths).
+- `--branch {name}` or `--branch={name}` (default `cdev-loop-{timestamp}`) — The output branch's name, and the prefix of the work branches and turning points (§ Names and paths).
+  - Wording in the argument that asks for a branch to hold the result, such as "create a suitably named branch and commit to it", counts as this option: take the name it gives or, when it gives none, choose one that follows the repository's branch naming, tells what the task is, and passes the checks of Step 1 step 4. An explicit `--branch` takes precedence over it.
+  - Create neither this branch nor a worktree for it beforehand: Step 6 creates the branch on a normal end.
 - `--max-sendbacks N` (default: set per generation by § Send-back limit; range 0–9) — The maximum number of send-backs per generation.
 - `--max-generations N` (default 3, range 1–5) — The maximum number of generations.
 - `--pursuit` (default OFF) — Let the post-mortem also redo a generation with no residual problem when a clearly better approach can be shown.
-- `--cleanup` (default OFF) — On a normal end, create the output branch at the head of commits that restack the adopted generation's changes from the start commit (§ Cleanup).
+- `--cleanup` (default OFF) — On a normal end, create the output branch at the head of commits that restack the adopted generation's changes from the start commit (§ Cleanup). The output branch then holds only the restacked commits, and the original history stays on the adopted generation's work branch; when the restack is skipped or falls back, the output branch points to that work branch's head.
 - `--output {dir}` (default `.claude/tmp/cdev-loop-{timestamp}/`) — The run directory `{loop_dir}`.
 
 Passed through: `--review-rounds N` (range 1–10) and `--qa-attempts N` (range 1–10) to `/cdev:coding` as `{coding_args}`; `--max-rounds N` (range 1–20), `--adversarial`, and `--adr` to `/creview:rounds` as `{rounds_args}`; `--strict-docs` to both, recorded also as `limits.strict_docs`. Each is empty when none is given.
@@ -44,8 +46,8 @@ Show an error and terminate on a value out of range, and on any of these options
 ## Names and paths
 
 - `{loop_branch}`: the `--branch` value or its default. The inner skills use `{branch}` for a variable of their own.
-- `{repo_root}`: the output of `git rev-parse --show-toplevel` in Step 1, the main working tree's root.
-- `{loop_dir}`: an absolute path; resolve a relative `--output` against `{repo_root}`.
+- `{start_root}` and `{scratch_root}`: the values `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` fixes in Step 1.
+- `{loop_dir}`: an absolute path; resolve a relative `--output` or the default against `{scratch_root}`.
 - `{hhmmss}`: the time part of `{timestamp}`.
 - Work branch of generation g: `{loop_branch}-g{g}`.
 - Turning points (TPs) of cycle c of generation g: TP-A `{loop_branch}-tp/g{g}c{c}-coding-start` and TP-B `{loop_branch}-tp/g{g}c{c}-coding-done`, and for c > 1, TP-R `{loop_branch}-tp/g{g}c{c}-review-base`, which Step 4 step 2 creates as the base of that cycle's review.
@@ -59,7 +61,7 @@ A cycle's directory `{loop_dir}/g{g}c{c}/` holds `design/`, `coding-result.jsonl
 
 Invoke it with the Skill tool, with the arguments the Step names. Act as its leader through its last step, as when the user invokes it directly, then continue at the item after the one that invoked it: its closing report does not end this skill. Continue there as well when it terminates before its last step, such as on a Step 1 error or an unmet requirement; judge its outcome from its result file, where a missing file is an outcome too. While it runs, its plugin root, which `plugin_root` and the `CLAUDE_PLUGIN_ROOT` placeholder name, `{timestamp}`, `{tmp_dir}`, `{branch}`, and its other variables are the values it fixes; once it returns, they are this skill's.
 
-Do not use `EnterWorktree` / `ExitWorktree`: the inner skills create and enter their worktrees. After each return, confirm that `git rev-parse --show-toplevel` prints `{repo_root}`; if it does not, run `cd {repo_root}` and confirm again in a separate Bash call, and when it still does not, end as an error (Step 6).
+Apart from the `ExitWorktree` of `rules/scratch-root.md`, do not use `EnterWorktree` / `ExitWorktree`: the inner skills create and enter their worktrees. After each return, confirm that `git rev-parse --show-toplevel` prints `{start_root}`; if it does not, run `cd '{start_root}'` and confirm again in a separate Bash call, and when it still does not, end as an error (Step 6).
 
 ## State file
 
@@ -73,8 +75,8 @@ Write:
 - Each step's results, once known.
 
 ```json
-{"task": "<task>", "timestamp": "...", "repo_root": "<abs>", "loop_dir": "<abs>",
- "skill_dir": "<abs>", "start_commit": "<S>", "branch": "<loop_branch>", "doc_lang": "<chat language>",
+{"task": "<task>", "timestamp": "...", "start_root": "<abs>", "scratch_root": "<abs>",
+ "loop_dir": "<abs>", "skill_dir": "<abs>", "start_commit": "<S>", "branch": "<loop_branch>", "doc_lang": "<chat language>",
  "limits": {"max_sendbacks": null, "max_generations": 3, "pursuit": false, "cleanup": false,
             "strict_docs": false},
  "coding_args": "<pass-through options or empty>", "rounds_args": "<same>",
@@ -162,7 +164,7 @@ When `cleanup` in the state file records `commit`, `skipped`, or `fallback`, con
    Variables (substitute into the template's {{...}} placeholders):
    - plugin_root: ${CLAUDE_PLUGIN_ROOT}
    - main_root: (none)
-   - target_dir: {repo_root}
+   - target_dir: {start_root}
    - task: {task}
    - state_path: {loop_dir}/state.jsonl
    - adopted_generation: {a}
@@ -187,18 +189,19 @@ Of the planner's return value, judge only by `template_id`. Of the output of `co
 
 ## Step 1 — Initialization
 
-1. If `git rev-parse --show-prefix` prints a non-empty value, show an error that the skill requires a session started at the repository root and terminate the skill.
+1. If `git rev-parse --show-prefix` prints a non-empty value, show an error that the skill requires a session started at the repository root and terminate the skill. Otherwise follow `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md`, with its `plugin_root` variable = `${CLAUDE_PLUGIN_ROOT}`; this run creates worktrees.
 2. Parse and validate the options (§ Options), and check § Requirements.
-3. Fix `{timestamp}` (`YYYYMMDD-HHMMSS`), `{doc_lang}` (the chat language), `{repo_root}`, `{loop_branch}`, and `{loop_dir}`.
+3. Fix `{timestamp}` (`YYYYMMDD-HHMMSS`), `{doc_lang}` (the chat language), `{loop_branch}`, and `{loop_dir}`.
 4. Show an error and terminate when:
    - `git check-ref-format --branch {loop_branch}` fails.
    - `git branch --list` shows a branch named `{loop_branch}`, `{loop_branch}/*`, `{loop_branch}-g*`, `{loop_branch}-tp`, or `{loop_branch}-tp/*`. A `{loop_branch}/*` branch cannot coexist with `refs/heads/{loop_branch}`, so the output branch could not be created.
+   - `git branch --list` shows a branch whose name is `{loop_branch}` cut off before one of its `/`, such as `a` for `a/b`: git cannot hold both, so no work branch could be created.
    - `{loop_dir}` exists and is not empty: a result file an earlier run left would be misread as that of an inner skill that ended without writing one.
-5. Run `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry .claude/tmp/cdev-loop-{timestamp}`, which refuses a symlinked `.claude` or `.claude/tmp`; on a non-zero exit, show its error and terminate the skill. Pass this path rather than `{loop_dir}`: del-tmp.sh refuses a path outside `.claude/tmp/`. Then create `{loop_dir}` with `mkdir -p`.
+5. Run `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry '{scratch_root}/.claude/tmp/cdev-loop-{timestamp}'`, which refuses a symlinked `.claude` or `.claude/tmp`; on a non-zero exit, show its error and terminate the skill. Pass this path rather than `{loop_dir}`: del-tmp.sh refuses a path outside `.claude/tmp/`. Then create `{loop_dir}` with `mkdir -p`.
 6. Record the start commit S with `git rev-parse HEAD`. When `git status --porcelain` prints anything, state on the console that the uncommitted changes are not in S and fall outside the run.
 7. Initialize `state.jsonl` with `skill_dir` and with `position` at g = 1, c = 1, `init`, and go to Step 2.
 
-Never change the main working tree's sources. Between phases, stay at `{repo_root}`.
+Never change the sources of `{start_root}` or of the main working tree. Between phases, stay at `{start_root}`.
 
 ## Step 2 — Coding phase
 
@@ -249,7 +252,7 @@ Never change the main working tree's sources. Between phases, stay at `{repo_roo
    Variables (substitute into the template's {{...}} placeholders):
    - plugin_root: ${CLAUDE_PLUGIN_ROOT}
    - main_root: (none)
-   - target_dir: {repo_root}
+   - target_dir: {start_root}
    - task: {task}
    - state_path: {loop_dir}/state.jsonl
    - generation: {g}
@@ -292,7 +295,7 @@ Stop continuing automatically and end as an error in Step 6 only when:
 - `/cdev:coding` ends abnormally (Step 2).
 - `/creview:rounds` ends on an error (Step 3).
 - A result file names a kept worktree, whose branch the next phase could not check out.
-- A work branch or TP cannot be created, or the working directory cannot be returned to `{repo_root}`.
+- A work branch or TP cannot be created, or the working directory cannot be returned to `{start_root}`.
 - `state.jsonl` cannot be written or made valid. Terminate as § State file directs.
 
 Otherwise judge and continue on your own, without asking the user. On an error end, leave every TP and work branch made so far.

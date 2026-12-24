@@ -137,25 +137,28 @@ none of the test sub-agents it launches at once starts and none it launched is s
 the files of the refused sub-agents are reported as untested.
 
 The skill requires a session started at the repository root, with or without `--worktree`;
-started from a subdirectory of the repository, it stops with an error.
+started from a subdirectory of the repository, it stops with an error. The root of a linked
+worktree works as well; see [Starting in a linked worktree](#starting-in-a-linked-worktree).
 
-The bundled `fetch-diff.sh` / `del-tmp.sh` scripts also require `python3` (3.9 or later) on
-the `PATH`: their shared `.claude/tmp/` containment check is implemented in
-`scripts/lib/scratch-guard.py`. `scripts/commit-plan.py`, which the commit step and
+The skill also requires `python3` (3.9 or later) on the `PATH`: `scripts/lib/scratch-guard.py`
+implements the `.claude/tmp/` containment check the bundled `fetch-diff.sh` / `del-tmp.sh`
+scripts share, and finds the main working tree for the skills and `worktree.sh`.
+`scripts/commit-plan.py`, which the commit step and
 `/cdev:loop --cleanup` run, requires it as well. The commit step splits its commits only with
 Git 2.25 or later; with an older Git, it commits in one commit and reports why.
 
-`.claude`, `.claude/tmp`, and `.claude/worktrees` in the project must not be symbolic links, even
-ones pointing inside the project: the bundled scripts refuse them with an error. To share
-configuration across working
-trees, keep it in `~/.claude/` instead.
+`.claude`, `.claude/tmp`, and `.claude/worktrees` in the main working tree must not be symbolic
+links, even ones pointing inside the project: the bundled scripts refuse them with an error. To
+share configuration across working trees, keep it in `~/.claude/` instead.
 
 `/cdev:loop` has the requirements of both `/cdev:coding` and `/creview:rounds`; see
 [Requirements and cost](#requirements-and-cost).
 
 ## Options
 
-Options of `/cdev:coding`; for those of `/cdev:loop`, see [Loop](#loop-cdevloop).
+Options of `/cdev:coding`; for those of `/cdev:loop`, see [Loop](#loop-cdevloop). What a relative
+path resolves against is described under
+[Starting in a linked worktree](#starting-in-a-linked-worktree).
 
 - `--review-rounds N` (default 5, max 10) — max review ⇄ triage iterations per cell.
 - `--qa-attempts N` (default 5, max 10) — max QA verify ⇄ fix attempts.
@@ -180,7 +183,7 @@ Options of `/cdev:coding`; for those of `/cdev:loop`, see [Loop](#loop-cdevloop)
   - When the handoff names turning points — branches given with their commits — to return
     to, an architect can choose to restore files of its area to a turning point's content.
     - Only a run with `--worktree` restores, so that a restore cannot overwrite ignored files
-      of the main working tree, such as `.env`. Without it, the design builds on the current
+      of your working tree, such as `.env`. Without it, the design builds on the current
       code even when the handoff names turning points.
     - Only the file contents are restored: the branch and HEAD stay where they are, and the
       restored content counts as a change of this run.
@@ -209,11 +212,13 @@ Options of `/cdev:coding`; for those of `/cdev:loop`, see [Loop](#loop-cdevloop)
   cell for want of a writer, the departures of the code from the design or task that writers
   report, the step and reason when the run stopped early, and the worktree kept, if any. It is
   written as well when the run ends before the commit step, such as on an invalid option or an
-  unmet requirement. It is not written when `.claude` or `.claude/tmp` is a symbolic link.
-  - When the run writes no file, whether for that reason, on an interruption, or on a failed
-    write, a file already at the path stays and can be mistaken for this run's result. Pass a
-    path where no file exists, or delete the file before the run, and treat a missing file as
-    an error.
+  unmet requirement. It is not written when `.claude` or `.claude/tmp` is a symbolic link, or
+  when the run stops because it cannot find the main working tree or cannot work with it from
+  a linked worktree (see [Starting in a linked worktree](#starting-in-a-linked-worktree)).
+  - When the run writes no file, whether for one of those reasons, on an interruption, or on a
+    failed write, a file already at the path stays and can be mistaken for this run's result.
+    Pass a path where no file exists, or delete the file before the run, and treat a missing
+    file as an error.
 
 The design documents (`design-{slug}.md`, one per architect) are kept after the run; every
 other intermediate file is deleted. `--commit` never stages them, nor the `--handoff` and
@@ -222,14 +227,16 @@ other intermediate file is deleted. `--commit` never stages them, nor the `--han
 so design documents left by earlier runs and the worktrees of `--worktree` runs do not block a
 new run.
 
-With `--worktree`, the team works in a separate git worktree under `.claude/worktrees/`, so the
-main working tree's sources stay untouched and it does not need to be clean. The worktree
-checks out `branch` — an existing local branch as is, or a new one created from the current
-HEAD; without `=branch`, a new branch `cdev-coding-{timestamp}` is created. The branch checked
-out in the main working tree cannot be used, because git does not check out one branch in two
-worktrees. The worktree starts from committed state — the current HEAD for a new branch, the
-tip of an existing one — so uncommitted changes in the main working tree are not part of the
-task. Every teammate receives the worktree as its work target
+With `--worktree`, the team works in a separate git worktree under the main working tree's
+`.claude/worktrees/`, so the sources of the working tree you start in stay untouched and it does
+not need to be clean. The worktree
+checks out `branch` — an existing local branch as is, or a new one created from the `HEAD` of the
+working tree you start in; without `=branch`, a new branch `cdev-coding-{timestamp}` is created.
+A branch checked out in any working tree of the repository, the one you start in included, cannot
+be used, because git does not check out one branch in two
+worktrees. The worktree starts from committed state — that `HEAD` for a new branch, the
+tip of an existing one — so uncommitted changes in the working tree you start in are not part of
+the task. Every teammate receives the worktree as its work target
 (`target_dir`) and writes only under it, to the run's working directory, and to the output paths
 its task names; paths in the task are passed as given, repository-relative paths resolve against
 the worktree, and an absolute path into the main working tree is a read-only reference. Gitignored dependencies, virtual environments, build directories, and `.env` are
@@ -241,8 +248,8 @@ command, and not at all when the build is skipped or no Build is declared — so
 command and tests that run without a build cannot rely on it. A build or test failure caused
 by such a missing prerequisite is not fixed in the source: the QA gate ends without a QA-fix
 cell and reports the failure as environmental. The working directory and the
-default design-document destination are in the main working tree's `.claude/tmp/`, a relative
-`--output`, `--handoff`, or `--result` resolves against the main working tree's root, and the
+default design-document destination are in the main working tree's `.claude/tmp/`, as they are
+without `--worktree`, and the
 destination project's `.claude/agents/` and `.claude/rules/` are read from the main working
 tree. At the end the
 worktree is removed and the branch is kept; a worktree left with uncommitted changes — for
@@ -251,6 +258,38 @@ remove a worktree in which submodules were initialized (for example by the confi
 so such a worktree is kept and reported as well; check its contents and remove it with
 `git worktree remove --force <path>`, since a rerun on the same `--worktree=branch` fails while
 it remains.
+
+## Starting in a linked worktree
+
+`/cdev:coding` and `/cdev:loop` can start in the main working tree or in a linked git worktree of
+the repository. The working tree the session is in at the start is the **starting tree**. When it
+is a linked worktree, the files of the run still go to the main working tree, while the sources
+come from the starting tree:
+
+- **Files of the run** — by default, the working directory, the design documents, and the run
+  directory of `/cdev:loop` are under the main working tree's `.claude/tmp/`. The worktrees the
+  run creates are under its `.claude/worktrees/`, not nested in the starting tree.
+- **Relative paths** — a relative `--output` or `--result` resolves against the main working
+  tree's root. A relative `--handoff` resolves against the starting tree when the file exists
+  there, otherwise against the main working tree's root.
+- **Sources** — without `--worktree`, `/cdev:coding` edits the sources of the starting tree. A new
+  `--worktree` branch and the starting commit of `/cdev:loop` come from the starting tree's
+  `HEAD`, not the main working tree's. The session is in the starting tree again at the end.
+- **No main working tree** — the starting tree takes the main working tree's place when git names
+  none: in a bare repository, and in a linked worktree of a submodule or of a repository with a
+  separate git directory.
+- **Isolated sessions** — a session that entered its worktree with the `EnterWorktree` tool, or was
+  started with `claude --worktree`, is isolated and cannot write to the main working tree. When
+  the starting tree is a linked worktree, the skill always calls `ExitWorktree`:
+  - In either kind of session, the call lifts the isolation and keeps the worktree and its branch.
+    The skill says so on the console, and the session stays without the isolation after the run.
+  - In a session without isolation, the call changes nothing, and the run goes on.
+- **Access to the main working tree** — the skill checks at the start that it can write to the main
+  working tree's `.claude/tmp/`, and stops with an error when it cannot, rather than put the files
+  in the starting tree. When the main working tree is outside the session's working directories,
+  add it with `/add-dir`, or start the session there.
+
+`rules/scratch-root.md` holds these rules.
 
 ## AI-facing prompts
 
@@ -449,7 +488,7 @@ bounded, so the run always ends. It never pushes or opens a pull request.
 
 - A **cycle** is one `/cdev:coding` run followed by one `/creview:rounds` run. A
   **generation** is a series of cycles on one work branch, starting from the **starting
-  commit**: the main working tree's `HEAD` when the loop starts.
+  commit**: the `HEAD`, when the loop starts, of the working tree the session is in.
 - In each cycle, `/cdev:coding` runs in a worktree on the generation's work branch and commits
   its result, split by logical change, even when QA or the interpretation test did not pass.
   `/creview:rounds` then runs on the same branch with `--incremental`, and stops instead of
@@ -539,18 +578,28 @@ bounded, so the run always ends. It never pushes or opens a pull request.
   The loop creates the output branch at the tip of the adopted generation's work branch.
   - With `--cleanup`, the loop instead restacks the generation's changes from the starting
     commit into commits by logical change, and creates the output branch at the last of them.
-    The work branch keeps the original history.
+    The output branch then holds only the restacked commits on top of the starting commit, and
+    the work branch keeps the original history.
+  - When nothing is restacked or the restack fails, the output branch is at the tip of the work
+    branch, as without `--cleanup`.
 
 ### Options
 
-- `--branch {name}` (default `cdev-loop-{timestamp}`) — the output branch's name, also the
-  prefix of the work branches and turning points.
+- `--branch {name}` or `--branch={name}` (default `cdev-loop-{timestamp}`) — the output branch's
+  name, also the prefix of the work branches and turning points.
+  - A request for a branch in the wording of the task counts as this option, such as "put the
+    result on `feat/rate-limit`" or "create a suitably named branch and commit to it". When the
+    request gives no name, the loop chooses an unused one that follows the repository's branch
+    naming and tells what the task is. An explicit `--branch` takes precedence.
+  - Do not create the branch, or a worktree for it, beforehand: the loop creates it on a normal
+    end, and stops at the start when it already exists.
 - `--max-sendbacks N` (0 to 9) — max send-backs per generation. Without it, the loop sets
   each generation's limit from the size of its first coding, from 2 to 9, as described above.
 - `--max-generations N` (default 3, 1 to 5) — max generations; 1 means no grand reset.
 - `--pursuit` (default off) — widen the post-mortem's `redo` condition as described above.
 - `--cleanup` (default off) — on a normal end, create the output branch at the tip of a restack
-  of the adopted generation's changes, as described above.
+  of the adopted generation's changes, or at the tip of its work branch when nothing is restacked
+  or the restack fails, as described above.
   - A planner sub-agent splits the changes into commits by the same rules as the commit step of
     `/cdev:coding`, and `scripts/commit-plan.py` checks the plan and makes the commits without
     touching any ref, index, or working tree.
@@ -577,7 +626,7 @@ In the names below, `{branch}` is the `--branch` value, `g` the generation, and 
 
 | Kind | Name | Created |
 |------|------|---------|
-| Output branch | `{branch}` | At the end, at the tip of the adopted generation's work branch; with `--cleanup`, at the tip of the restacked commits |
+| Output branch | `{branch}` | On a normal end, at the tip of the adopted generation's work branch; with `--cleanup`, at the tip of the restacked commits when the restack succeeds |
 | Work branch | `{branch}-g{g}` | At the start of generation g, at the starting commit |
 | Turning point A | `{branch}-tp/g{g}c{c}-coding-start` | Right before cycle c's `/cdev:coding` |
 | Turning point B | `{branch}-tp/g{g}c{c}-coding-done` | Right after cycle c's `/cdev:coding` |
@@ -603,9 +652,10 @@ In the names below, `{branch}` is the `--branch` value, `g` the generation, and 
 - To continue by hand from a turning point, branch from it, e.g.
   `git switch -c retry {branch}-tp/g1c1-coding-done`.
 - The run stops at the start when a branch named `{branch}` or `{branch}-tp`, or a branch
-  under `{branch}/` or `{branch}-tp/`, or one matching `{branch}-g*`, already exists. Turning
-  points live under `{branch}-tp/` rather than `{branch}/` because git cannot hold a branch
-  `{branch}` alongside branches under `{branch}/`.
+  under `{branch}/` or `{branch}-tp/`, or one matching `{branch}-g*`, already exists. It also
+  stops when a branch has the name of a parent path of `{branch}`, such as `feat` for
+  `feat/rate-limit`. Git cannot hold a branch alongside branches under its name, which is also
+  why turning points live under `{branch}-tp/` rather than `{branch}/`.
 
 ### Run directory
 
@@ -631,8 +681,10 @@ In the names below, `{branch}` is the `--branch` value, `g` the generation, and 
 └── loop-summary.md          run summary
 ```
 
-- The directory is in the main working tree; a relative `--output` resolves against the
-  repository root. It must be absent or empty at the start, and it is kept after the run.
+- The default directory is in the main working tree, and a relative `--output` resolves against
+  that tree's root, also when the loop starts in a linked worktree (see
+  [Starting in a linked worktree](#starting-in-a-linked-worktree)). The directory must be absent
+  or empty at the start, and it is kept after the run.
 - `state.jsonl` records the position, each cycle's results, the turning points, the
   send-backs, and the result of `--cleanup`. The loop updates it at every step and reads it
   back to recover its position after the session's context is compacted. It does not resume a
@@ -651,15 +703,15 @@ In the names below, `{branch}` is the `--branch` value, `g` the generation, and 
 
 The loop stops and reports to you only when:
 
-- A starting check fails, such as a session not started at the repository root, an unmet
-  requirement, a branch name already taken, or a run directory that is not empty. The run then
-  ends without a summary.
+- A starting check fails, such as a session not started at the repository root, a main working
+  tree the session cannot write to, an unmet requirement, a branch name already taken, or a run
+  directory that is not empty. The run then ends without a summary.
 - `/cdev:coding` ends abnormally: it writes no result, stops early, or keeps its worktree.
 - `/creview:rounds` ends on an error.
 - `/creview:rounds` keeps its worktree, for example one left with uncommitted changes or
   initialized submodules, so the next phase cannot check out the work branch.
-- A work branch or turning point cannot be created, the session cannot return to the
-  repository root after an inner skill, or `state.jsonl` cannot be written or made valid.
+- A work branch or turning point cannot be created, the session cannot return to the working
+  tree it started in after an inner skill, or `state.jsonl` cannot be written or made valid.
 
 Otherwise it decides and goes on without asking. An error stop creates no output branch; the
 turning points and work branches made so far remain, and the report names the step that
@@ -696,8 +748,9 @@ Two failures at the end do not stop the run; it still ends normally, with a warn
   `2 + 3 × limit` per generation for a send-back limit `limit`. With the defaults, that is up
   to 24 when every generation's first coding changes fewer than 500 lines, and 87 at the most.
 - `--cleanup` adds one or two launches of the planner sub-agent at the end.
-- The main working tree's sources are never changed. Its uncommitted changes are not part of
-  the starting commit and are left out of the run; the loop says so at the start.
+- The sources of the working tree the loop starts in and of the main working tree are never
+  changed. Uncommitted changes in the working tree the loop starts in are not part of the
+  starting commit and are left out of the run; the loop says so at the start.
 
 ## Architect / coder / writer / reviewer agents
 
@@ -737,15 +790,18 @@ and no agent of that name is available, the skill spawns `cdev:{name}`.
   discipline), `divergence.md` (divergence patterns the design must not introduce, and how
   code cells keep prompt files from over-specification), `commit-plan.md` (how the planners of
   the commit step and `/cdev:loop --cleanup` split changes into commits, the commit messages,
-  and the plan file format).
+  and the plan file format), `scratch-root.md` (where a run started in a linked worktree puts its
+  files, and how it uses the main working tree).
 - `scripts/` — `fetch-diff.sh` (snapshots the pre-coding tree, then captures the diff since
   coding start for the documentation cells and QA), `del-tmp.sh` (deletes the run's working
   directory under `.claude/tmp/`; with `--dry`, it only runs the containment check, which the
   skill does before creating that directory), `check-jsonl.py` (teammates check with it that
   each line of a `.jsonl` they wrote is one JSON object), and
-  `lib/scratch-guard.py` (the shared `.claude/tmp/` containment check used by both; requires
-  `python3` — see Requirements), `worktree.sh` (creates and removes the `--worktree`
-  worktree), `restore.sh` (restores an entry of a design's restore list, or a documentation
+  `lib/scratch-guard.py` (the `.claude/tmp/` containment check that `fetch-diff.sh` and
+  `del-tmp.sh` share, and with `--main-root` the lookup of the main working tree's root; requires
+  `python3` — see Requirements), `worktree.sh` (creates the `--worktree` worktree under the main
+  working tree's `.claude/worktrees/`, and removes it),
+  `restore.sh` (restores an entry of a design's restore list, or a documentation
   file a writer returns to a turning point's content, from its turning point commit into the
   working tree, refusing an entry whose restore would overwrite or
   delete an untracked file or a tracked file with local changes, or would change a path

@@ -1,7 +1,7 @@
 ---
 name: loop
-description: コーディングタスクを /cdev:coding と /creview:rounds の 1 本のパイプラインとして、ユーザーの判断を仰がずに実行する。レビューが発散を検出したら、同じブランチでタスクを /cdev:coding に差し戻す。レビューの後はポストモーテムが、終了するか、開始コミットからやり直すかを決める。差し戻しとやり直しは、それぞれ上限の回数の内で行う。ユーザーがこのスキルを名指ししたとき、またはコーディングタスクを実装からレビューまで無人で通すよう求めたときに使用する。creview プラグイン、バックグラウンドのサブエージェント（Agent の run_in_background）とエージェント間メッセージング（SendMessage）が利用可能なランタイム、深さ 3 以上のサブエージェントのネスト起動を要する。
-allowed-tools: Skill, Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(git rev-parse:*), Bash(git branch:*), Bash(git check-ref-format:*), Bash(git status:*), Bash(git log:*), Bash(git show:*), Bash(git diff:*), Bash(git grep:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py paths:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py check:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py build:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*)
+description: コーディングタスクを /cdev:coding と /creview:rounds の 1 本のパイプラインとして、ユーザーの判断を仰がずに実行する。レビューが発散を検出したら、同じブランチでタスクを /cdev:coding に差し戻す。レビューの後はポストモーテムが、終了するか、開始コミットからやり直すかを決める。差し戻しとやり直しは、それぞれ上限の回数の内で行う。ユーザーがこのスキルを名指ししたとき、またはコーディングタスクを実装からレビューまで無人で通すよう求めたときに使用する。事前にブランチやワークツリーを作らず、直接起動する: ユーザーが求めるブランチは、名前の指定があってもなくても `--branch` として渡す。creview プラグイン、バックグラウンドのサブエージェント（Agent の run_in_background）とエージェント間メッセージング（SendMessage）が利用可能なランタイム、深さ 3 以上のサブエージェントのネスト起動を要する。
+allowed-tools: Skill, Agent, ExitWorktree, Read, Write, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(git rev-parse:*), Bash(git branch:*), Bash(git check-ref-format:*), Bash(git status:*), Bash(git log:*), Bash(git show:*), Bash(git diff:*), Bash(git grep:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py paths:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py check:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py build:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # コーディングループ
@@ -22,15 +22,17 @@ allowed-tools: Skill, Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(mkdir:*),
 
 ## 入力
 
-引数が `$ARGUMENTS` の場合、それをコーディングタスクとオプションとして解釈する。`{task}` は引数から § オプション のオプションを除いたものであり、どのサイクルでも書き換えずに `/cdev:coding` へ渡す。
+引数が `$ARGUMENTS` の場合、それをコーディングタスクとオプションとして解釈する。`{task}` は引数から § オプション のオプションと、成果物ブランチの要求（`--branch`）を除いたもので、それ以外の文面は変えずに、どのサイクルでも `/cdev:coding` へ渡す。
 
 ## オプション
 
-- `--branch {name}`（デフォルト `cdev-loop-{timestamp}`）— 成果物ブランチの名前。作業ブランチとターニングポイントの名前の接頭辞を兼ねる（§ 名前とパス）。
+- `--branch {name}` または `--branch={name}`（デフォルト `cdev-loop-{timestamp}`）— 成果物ブランチの名前。作業ブランチとターニングポイントの名前の接頭辞を兼ねる（§ 名前とパス）。
+  - 「適切な命名でブランチを作ってコミットを積んで」のように、引数の文章が結果を載せるブランチを求めている場合は、このオプションの指定とみなす: 文章が名前を示していればその名前を使い、なければ、リポジトリのブランチ命名に倣い、タスクの内容がわかり、ステップ 1 の手順 4 の検査を通る名前を選ぶ。明示的な `--branch` があれば、それを優先する。
+  - このブランチも、そのためのワークツリーも、事前に作らない: ブランチは通常終了時にステップ 6 が作る。
 - `--max-sendbacks N`（デフォルト: 世代ごとに § 差し戻しの上限 で決める。範囲 0–9）— 世代あたりの差し戻し回数の上限。
 - `--max-generations N`（デフォルト 3、範囲 1–5）— 世代数の上限。
 - `--pursuit`（デフォルト OFF）— 残存問題のない世代でも、明確に上回るアプローチを示せる場合はポストモーテムが redo とすることを許す。
-- `--cleanup`（デフォルト OFF）— 通常終了で、採用世代の変更を開始コミットから積み直したコミット列の先頭に、成果物ブランチを作る（§ 積み直し）。
+- `--cleanup`（デフォルト OFF）— 通常終了で、採用世代の変更を開始コミットから積み直したコミット列の先頭に、成果物ブランチを作る（§ 積み直し）。このとき成果物ブランチが保持するのは積み直し後のコミットだけで、元の履歴は採用世代の作業ブランチに残る。積み直しをスキップしたかフォールバックした場合、成果物ブランチはその作業ブランチの先頭を指す。
 - `--output {dir}`（デフォルト `.claude/tmp/cdev-loop-{timestamp}/`）— 実行ディレクトリ `{loop_dir}`。
 
 パススルー: `--review-rounds N`（範囲 1–10）と `--qa-attempts N`（範囲 1–10）は `{coding_args}` として `/cdev:coding` へ、`--max-rounds N`（範囲 1–20）、`--adversarial`、`--adr` は `{rounds_args}` として `/creview:rounds` へ渡す。`--strict-docs` は両方へ渡し、`limits.strict_docs` にも記録する。どちらも、指定がなければ空とする。
@@ -44,8 +46,8 @@ allowed-tools: Skill, Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(mkdir:*),
 ## 名前とパス
 
 - `{loop_branch}`: `--branch` の値、またはそのデフォルト。内側スキルは `{branch}` を自身の変数に使う。
-- `{repo_root}`: ステップ 1 での `git rev-parse --show-toplevel` の出力。メイン作業ツリーのルートである。
-- `{loop_dir}`: 絶対パス。相対パスの `--output` は `{repo_root}` を基点に解決する。
+- `{start_root}` と `{scratch_root}`: ステップ 1 で `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` が確定する値。
+- `{loop_dir}`: 絶対パス。相対パスの `--output` とデフォルトは `{scratch_root}` を基点に解決する。
 - `{hhmmss}`: `{timestamp}` の時刻部。
 - 世代 g の作業ブランチ: `{loop_branch}-g{g}`。
 - 世代 g のサイクル c のターニングポイント（TP）: TP-A `{loop_branch}-tp/g{g}c{c}-coding-start` と TP-B `{loop_branch}-tp/g{g}c{c}-coding-done`。c > 1 では TP-R `{loop_branch}-tp/g{g}c{c}-review-base` も加わる。ステップ 4 の手順 2 が、そのサイクルのレビューの基点として作る。
@@ -59,7 +61,7 @@ allowed-tools: Skill, Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(mkdir:*),
 
 Skill ツールで、各ステップが挙げる引数を付けて起動する。ユーザーが直接起動したときと同じく、そのスキルのリーダーとして最後のステップまで務め、それから起動した手順の次の手順へ進む: 内側スキルの完了報告でこのスキルは終わらない。ステップ 1 のエラーや動作要件の未達など、内側スキルが最後のステップに至らずに終了した場合も、同じくそこへ進む。結果は結果ファイルで判断し、ファイルがないことも結果の 1 つとする。内側スキルの実行中は、`plugin_root` と `CLAUDE_PLUGIN_ROOT` のプレースホルダーが示すそのプラグインルート、`{timestamp}`、`{tmp_dir}`、`{branch}` などの変数は、そのスキルが確定する値である。戻った後は、このスキルの値に戻る。
 
-`EnterWorktree` / `ExitWorktree` は使わない: ワークツリーの作成と移動は内側スキルが行う。戻るたびに `git rev-parse --show-toplevel` が `{repo_root}` を出力することを確かめる。出力しない場合は `cd {repo_root}` を実行して別の Bash 呼び出しで確かめ直し、それでも出力しなければエラー終了とする（ステップ 6）。
+`rules/scratch-root.md` の `ExitWorktree` を除き、`EnterWorktree` / `ExitWorktree` は使わない: ワークツリーの作成と移動は内側スキルが行う。戻るたびに `git rev-parse --show-toplevel` が `{start_root}` を出力することを確かめる。出力しない場合は `cd '{start_root}'` を実行して別の Bash 呼び出しで確かめ直し、それでも出力しなければエラー終了とする（ステップ 6）。
 
 ## 状態ファイル
 
@@ -73,8 +75,8 @@ Skill ツールで、各ステップが挙げる引数を付けて起動する�
 - 各ステップの結果。分かった時点で書く。
 
 ```json
-{"task": "<タスク>", "timestamp": "...", "repo_root": "<abs>", "loop_dir": "<abs>",
- "skill_dir": "<abs>", "start_commit": "<S>", "branch": "<loop_branch>", "doc_lang": "<チャットの言語>",
+{"task": "<タスク>", "timestamp": "...", "start_root": "<abs>", "scratch_root": "<abs>",
+ "loop_dir": "<abs>", "skill_dir": "<abs>", "start_commit": "<S>", "branch": "<loop_branch>", "doc_lang": "<チャットの言語>",
  "limits": {"max_sendbacks": null, "max_generations": 3, "pursuit": false, "cleanup": false,
             "strict_docs": false},
  "coding_args": "<パススルーのオプション、または空文字列>", "rounds_args": "<同上>",
@@ -162,7 +164,7 @@ Skill ツールで、各ステップが挙げる引数を付けて起動する�
    変数（テンプレート中の {{...}} placeholder を置換）:
    - plugin_root: ${CLAUDE_PLUGIN_ROOT}
    - main_root: (none)
-   - target_dir: {repo_root}
+   - target_dir: {start_root}
    - task: {task}
    - state_path: {loop_dir}/state.jsonl
    - adopted_generation: {a}
@@ -187,18 +189,19 @@ Skill ツールで、各ステップが挙げる引数を付けて起動する�
 
 ## ステップ 1 — 初期化
 
-1. `git rev-parse --show-prefix` の出力が空でない場合は、スキルにはリポジトリルートでの起動が必要である旨のエラーを表示してスキルを終了する。
+1. `git rev-parse --show-prefix` の出力が空でない場合は、スキルにはリポジトリルートでの起動が必要である旨のエラーを表示してスキルを終了する。そうでなければ `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` に従う。その `plugin_root` 変数は `${CLAUDE_PLUGIN_ROOT}` とする。この実行はワークツリーを作る。
 2. オプションを解析して検証し（§ オプション）、§ 動作要件 を確かめる。
-3. `{timestamp}`（`YYYYMMDD-HHMMSS`）、`{doc_lang}`（チャットの言語）、`{repo_root}`、`{loop_branch}`、`{loop_dir}` を確定する。
+3. `{timestamp}`（`YYYYMMDD-HHMMSS`）、`{doc_lang}`（チャットの言語）、`{loop_branch}`、`{loop_dir}` を確定する。
 4. 次の場合はエラーを表示して終了する:
    - `git check-ref-format --branch {loop_branch}` が失敗する。
    - `git branch --list` が、`{loop_branch}`、`{loop_branch}/*`、`{loop_branch}-g*`、`{loop_branch}-tp`、`{loop_branch}-tp/*` のいずれかに当たるブランチを示す。`{loop_branch}/*` のブランチは `refs/heads/{loop_branch}` と共存できず、成果物ブランチを作れなくなる。
+   - `git branch --list` が、`{loop_branch}` をその `/` のいずれかの手前で切った名前のブランチ（`a/b` に対する `a` など）を示す: git は両者を共存させられず、作業ブランチを作れない。
    - `{loop_dir}` が既にあり、空でない: 以前の実行が残した結果ファイルを、結果を書かずに終わった内側スキルの結果として誤読する。
-5. `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry .claude/tmp/cdev-loop-{timestamp}` を実行する。シンボリックリンクの `.claude` または `.claude/tmp` はこれで拒否される。非ゼロ終了した場合はそのエラーを表示してスキルを終了する。`{loop_dir}` ではなくこのパスを渡す: del-tmp.sh は `.claude/tmp/` の外のパスを拒否する。その後 `mkdir -p` で `{loop_dir}` を作成する。
+5. `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry '{scratch_root}/.claude/tmp/cdev-loop-{timestamp}'` を実行する。シンボリックリンクの `.claude` または `.claude/tmp` はこれで拒否される。非ゼロ終了した場合はそのエラーを表示してスキルを終了する。`{loop_dir}` ではなくこのパスを渡す: del-tmp.sh は `.claude/tmp/` の外のパスを拒否する。その後 `mkdir -p` で `{loop_dir}` を作成する。
 6. 開始コミット S を `git rev-parse HEAD` で記録する。`git status --porcelain` が何かを出力する場合は、未コミットの変更は S に含まれず、実行の対象外である旨をコンソールに示す。
 7. `skill_dir` を記録し、`position` を g = 1、c = 1、`init` として `state.jsonl` を初期化し、ステップ 2 へ進む。
 
-メイン作業ツリーのソースは変更しない。フェーズの合間は `{repo_root}` にいる。
+`{start_root}` のソースも、メイン作業ツリーのソースも変更しない。フェーズの合間は `{start_root}` にいる。
 
 ## ステップ 2 — コーディングフェーズ
 
@@ -249,7 +252,7 @@ Skill ツールで、各ステップが挙げる引数を付けて起動する�
    変数（テンプレート中の {{...}} placeholder を置換）:
    - plugin_root: ${CLAUDE_PLUGIN_ROOT}
    - main_root: (none)
-   - target_dir: {repo_root}
+   - target_dir: {start_root}
    - task: {task}
    - state_path: {loop_dir}/state.jsonl
    - generation: {g}
@@ -292,7 +295,7 @@ Skill ツールで、各ステップが挙げる引数を付けて起動する�
 - `/cdev:coding` が異常終了した（ステップ 2）。
 - `/creview:rounds` がエラーで終わった（ステップ 3）。
 - 結果ファイルが残ったワークツリーを示す。そのブランチを次のフェーズがチェックアウトできない。
-- 作業ブランチか TP を作成できない、または作業ディレクトリを `{repo_root}` に戻せない。
+- 作業ブランチか TP を作成できない、または作業ディレクトリを `{start_root}` に戻せない。
 - `state.jsonl` を書けない、または検証に通るよう直せない。§ 状態ファイル の指示どおりに終了する。
 
 それ以外は、ユーザーに尋ねずに自分で判断して続ける。エラー終了でも、それまでに作った TP と作業ブランチはすべて残す。
