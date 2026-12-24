@@ -699,7 +699,7 @@ push と PR の作成は行いません。
 - `/cdev:coding` と `/creview:rounds` が要するものをすべて要します: バックグラウンドの
   サブエージェントと `SendMessage`、深さ 3 以上のサブエージェントのネスト起動
   （`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`）、信頼できるリポジトリ、リポジトリのルートで
-  開始したセッション。creview プラグイン 0.25.0 以降も必要で、Claude Code が cdev の依存
+  開始したセッション。creview プラグイン 0.25.1 以降も必要で、Claude Code が cdev の依存
   として一緒にインストールします。
 - プロジェクトの configure・ビルド・テストが、ワークツリーに初期化したサブモジュールも
   `.gitignore` の対象外の未追跡ファイルも残さないこと。git はそのようなワークツリーの削除を

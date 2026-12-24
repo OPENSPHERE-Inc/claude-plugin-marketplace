@@ -732,7 +732,7 @@ Two failures at the end do not stop the run; it still ends normally, with a warn
 - The loop needs what `/cdev:coding` and `/creview:rounds` need: background subagents and
   `SendMessage`, nested sub-agent spawning of depth 3 or more
   (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`), a repository you trust, and a session started at
-  the repository root. It also needs the creview plugin, version 0.25.0 or later, which Claude
+  the repository root. It also needs the creview plugin, version 0.25.1 or later, which Claude
   Code installs with cdev as a dependency.
 - The project's configure, build, and test steps must leave in the worktree neither initialized
   submodules nor untracked files that `.gitignore` does not cover. Git refuses to remove such a
