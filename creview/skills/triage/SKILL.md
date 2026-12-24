@@ -1,7 +1,7 @@
 ---
 name: triage
 description: Triage and estimate the cost of review findings, then persist the triage / estimate metadata into the review document (no source fixes). Use proactively when a review document from /creview:start exists and the next step is deciding which findings to address or estimating their fix cost, or when the user asks to triage the review comments of a GitHub pull request given by URL.
-allowed-tools: Agent, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls:*), Bash(find:*), Bash(mkdir:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git rev-parse:*), Bash(git branch --show-current), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-pr.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/compile-pr-comments.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/skills/triage/scripts/compile-review.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/render-review.py:*)
+allowed-tools: Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls:*), Bash(find:*), Bash(mkdir:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git rev-parse:*), Bash(git branch --show-current), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-pr.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/compile-pr-comments.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/skills/triage/scripts/compile-review.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/render-review.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # Review Triage & Estimate
@@ -109,7 +109,7 @@ Each decision is written to an intermediate file, and `compile-review.py` compil
 ### Working directory
 
 ```
-{tmp_dir} = .claude/tmp/creview-triage-{timestamp}/
+{tmp_dir} = {scratch_root}/.claude/tmp/creview-triage-{timestamp}/
 {tmp_dir}/pr.jsonl               ← PR mode: the pull request resolved in Step 1
 {tmp_dir}/pr-context.jsonl       ← PR mode: its context (not used by this skill)
 {tmp_dir}/pr-comments/batch-{n}.jsonl ← PR mode: its comments (input to the compilers)
@@ -122,7 +122,7 @@ Each decision is written to an intermediate file, and `compile-review.py` compil
 {tmp_dir}/events.jsonl            ← output of compile-review.py (input to render-review.py)
 ```
 
-`{main_root}` is the `main_root` your launch prompt gives when an upper flow (e.g. `/creview:rounds`) runs this skill, or `(none)` when the skill is invoked directly. `{target_dir}` is likewise the `target_dir` your launch prompt gives, or the output of `git rev-parse --show-toplevel` when the skill is invoked directly. A worktree replaces both (§ Worktree).
+`{main_root}` is the `main_root` your launch prompt gives when an upper flow (e.g. `/creview:rounds`) runs this skill, or `(none)` when the skill is invoked directly. `{target_dir}` is likewise the `target_dir` your launch prompt gives, or `{start_root}` when the skill is invoked directly. A worktree replaces both (§ Worktree). `{scratch_root}` is the `scratch_root` your launch prompt gives; when the skill is invoked directly, `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` fixes it and `{start_root}` (Step 1).
 
 To abort: show the error, run the teardown when it is due (§ Worktree), remove `{tmp_dir}` with `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh {tmp_dir}`, and terminate the skill.
 
@@ -143,7 +143,7 @@ At the start of Step 1, before creating `{tmp_dir}`, the leader (you) runs `${CL
 
 ## Step 1 — Adversarial triage (delegate to the triage sub-agent)
 
-Before creating `{tmp_dir}`, if `git rev-parse --show-prefix` prints a non-empty value (the session is in a subdirectory of the repository), show an error that the skill requires a session started at the repository root and terminate the skill. After creating `{tmp_dir}`, in PR mode compile the document (§ PR mode), then, when the skill is invoked directly, locate the document's code (§ Worktree).
+Before creating `{tmp_dir}`, if `git rev-parse --show-prefix` prints a non-empty value (the session is in a subdirectory of the repository), show an error that the skill requires a session started at the repository root and terminate the skill. When the skill is invoked directly, next follow `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md`, with its `plugin_root` variable = `${CLAUDE_PLUGIN_ROOT}`; the run can create a worktree. After creating `{tmp_dir}`, in PR mode compile the document (§ PR mode), then, when the skill is invoked directly, locate the document's code (§ Worktree).
 
 Delegate triage to a **single sub-agent that is separate from the specialist agents who will perform the fixes** (to isolate bias). The triage Sub reads the review document directly, extracts findings, performs stage classification, and runs adversarial triage in three stages: propose → parallel challenges → majority-gated adjudication. It makes the primary decision itself, spawns three challenge sub-agents per finding batch and an adjudication sub-agent of its own, and reflects the final verdicts into `triage.jsonl` itself. Verifying the nested sub-agents' `template_id` and relaunching them on mismatch is the triage Sub's responsibility. Make it **Write** the result to a file; do not load the decision body into the leader's context.
 

@@ -1,7 +1,7 @@
 ---
 name: resolve
 description: レビュー指摘の解決状況を実際のソースコードと照合して検証し、検証メタデータを書き戻す。レビュー修正の完了後（通常 /creview:respond の後）や、指摘が実際に解決されたかの確認を求められたとき、または URL で指定された GitHub プルリクエストのレビューコメントの検証を求められたときに能動的に使用する。
-allowed-tools: Agent, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls:*), Bash(find:*), Bash(mkdir:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git rev-parse:*), Bash(git branch:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-pr.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/compile-pr-comments.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/skills/resolve/scripts/compile-review.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/render-review.py:*)
+allowed-tools: Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls:*), Bash(find:*), Bash(mkdir:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git rev-parse:*), Bash(git branch:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-pr.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/compile-pr-comments.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/skills/resolve/scripts/compile-review.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/render-review.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # レビュー検証
@@ -104,7 +104,7 @@ Unresolved の指摘には `verification` 値を書き込まない。
 ### 作業用ディレクトリ
 
 ```
-{tmp_dir} = .claude/tmp/creview-resolve-{timestamp}/
+{tmp_dir} = {scratch_root}/.claude/tmp/creview-resolve-{timestamp}/
 {tmp_dir}/pr.jsonl                 ← PR モード: ステップ 1 で解決したプルリクエスト
 {tmp_dir}/pr-context.jsonl         ← PR モード: そのコンテキスト（本スキルでは使わない）
 {tmp_dir}/pr-comments/batch-{n}.jsonl ← PR モード: そのコメント（編纂者の入力）
@@ -115,7 +115,7 @@ Unresolved の指摘には `verification` 値を書き込まない。
 {tmp_dir}/resolve-summary.md        ← compile-review.py の出力（検証レポート）
 ```
 
-`{main_root}` は、上位フロー（例: `/creview:rounds`）がこのスキルを実行する場合は起動プロンプトが渡した `main_root`、スキルを直接起動した場合は `(該当なし)` とする。`{target_dir}` も同様に起動プロンプトが渡した `target_dir` とし、スキルを直接起動した場合は `git rev-parse --show-toplevel` の出力とする。ワークツリーでは両者を置き換える（§ ワークツリー）。
+`{main_root}` は、上位フロー（例: `/creview:rounds`）がこのスキルを実行する場合は起動プロンプトが渡した `main_root`、スキルを直接起動した場合は `(該当なし)` とする。`{target_dir}` も同様に起動プロンプトが渡した `target_dir` とし、スキルを直接起動した場合は `{start_root}` とする。ワークツリーでは両者を置き換える（§ ワークツリー）。`{scratch_root}` は、上位フローがこのスキルを実行する場合は起動プロンプトが渡した `scratch_root` とし、スキルを直接起動した場合は `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` が `{start_root}` とともに確定する（ステップ 1）。
 
 作成はステップ 1、削除はリーダーがステップ 4 で `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh {tmp_dir}` で行う。
 
@@ -134,7 +134,7 @@ events.jsonl は `compile-review.py` が `verifications/*.jsonl` の `memo_value
 
 ## ステップ 1 — 差分取得と解析（解析サブエージェントへ委譲）
 
-`{tmp_dir}` を作成する前に、`git rev-parse --show-prefix` の出力が空でない（セッションがリポジトリのサブディレクトリにある）場合は、スキルにはリポジトリルートでの起動が必要である旨のエラーを表示してスキルを終了する。
+`{tmp_dir}` を作成する前に、`git rev-parse --show-prefix` の出力が空でない（セッションがリポジトリのサブディレクトリにある）場合は、スキルにはリポジトリルートでの起動が必要である旨のエラーを表示してスキルを終了する。スキルを直接起動した場合は、次に `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` に従う。その `plugin_root` 変数は `${CLAUDE_PLUGIN_ROOT}` とする。この実行はワークツリーを作りうる。
 
 リーダー（あなた）は差分内容を Read しない。差分なしでは検証が不十分になるため、リーダーが差分をファイルに取得し、検証サブエージェントに渡す。
 

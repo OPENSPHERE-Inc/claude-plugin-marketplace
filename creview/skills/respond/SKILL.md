@@ -1,7 +1,7 @@
 ---
 name: respond
 description: Fix the Will-Fix / Maintain / Alternative review findings, verify the build, and reflect the fix status into the review document. AI-facing prompt files the fixes create or change also get a prompt-discipline self-check, compression, and an interpretation test. Use proactively when a review document carrying triage / estimate metadata exists and the user wants the findings addressed (e.g. "fix the review findings").
-allowed-tools: Agent, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls:*), Bash(find:*), Bash(mkdir:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git rev-parse:*), Bash(git add:*), Bash(git commit:*), Bash(git status:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-pr.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/skills/respond/scripts/compile-review.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/render-review.py:*)
+allowed-tools: Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls:*), Bash(find:*), Bash(mkdir:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git rev-parse:*), Bash(git add:*), Bash(git commit:*), Bash(git status:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-pr.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/skills/respond/scripts/compile-review.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/render-review.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # Review Respond (Fix)
@@ -95,14 +95,14 @@ Each decision is written to an intermediate file, and `compile-review.py` compil
 ### Working directory
 
 ```
-{tmp_dir} = .claude/tmp/creview-respond-{timestamp}/
+{tmp_dir} = {scratch_root}/.claude/tmp/creview-respond-{timestamp}/
 {tmp_dir}/targets.jsonl        ← output of the select-fix-targets sub-agent
 {tmp_dir}/statuses/{id}.jsonl  ← output of the fix sub-agents (one file per finding)
 {tmp_dir}/prompt-test.jsonl    ← output of the interpretation-test sub-agent (Step 4)
 {tmp_dir}/events.jsonl         ← output of compile-review.py (input to render-review.py)
 ```
 
-`{main_root}` is the `main_root` your launch prompt gives when an upper flow (e.g. `/creview:rounds`) runs this skill, or `(none)` when the skill is invoked directly. `{target_dir}` is likewise the `target_dir` your launch prompt gives, or the output of `git rev-parse --show-toplevel` when the skill is invoked directly. A worktree replaces both (§ Worktree).
+`{main_root}` is the `main_root` your launch prompt gives when an upper flow (e.g. `/creview:rounds`) runs this skill, or `(none)` when the skill is invoked directly. `{target_dir}` is likewise the `target_dir` your launch prompt gives, or `{start_root}` when the skill is invoked directly. A worktree replaces both (§ Worktree). `{scratch_root}` is the `scratch_root` your launch prompt gives; when the skill is invoked directly, `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` fixes it and `{start_root}` (Step 1).
 
 To abort: show the error, run the teardown when it is due (§ Worktree), remove `{tmp_dir}` with `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh {tmp_dir}`, and terminate the skill.
 
@@ -112,7 +112,7 @@ At the start of Step 1, before creating `{tmp_dir}`, the leader (you) runs `${CL
 
 ## Step 1 — Select fix targets (delegate to the select-fix-targets sub-agent)
 
-Before creating `{tmp_dir}`, if `git rev-parse --show-prefix` prints a non-empty value (the session is in a subdirectory of the repository), show an error that the skill requires a session started at the repository root and terminate the skill. When the skill is invoked directly, locate the document's code after creating `{tmp_dir}` (§ Worktree).
+Before creating `{tmp_dir}`, if `git rev-parse --show-prefix` prints a non-empty value (the session is in a subdirectory of the repository), show an error that the skill requires a session started at the repository root and terminate the skill. When the skill is invoked directly, next follow `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md`, with its `plugin_root` variable = `${CLAUDE_PLUGIN_ROOT}`; the run can create a worktree. When the skill is invoked directly, locate the document's code after creating `{tmp_dir}` (§ Worktree).
 
 Launch via `Agent(subagent_type="general-purpose", prompt=...)`. The Sub Reads the review document, applies the fix-target selection rule, sets the stages each fix runs in, and Writes `{tmp_dir}/targets.jsonl`.
 

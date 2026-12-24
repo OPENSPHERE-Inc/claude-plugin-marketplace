@@ -1,7 +1,7 @@
 ---
 name: rounds
 description: Automatically iterate review, triage, respond, and resolve across multiple rounds until no actionable findings remain
-allowed-tools: Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls:*), Bash(find:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(mkdir:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh:*)
+allowed-tools: Agent, ExitWorktree, Read, Write, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls:*), Bash(find:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(mkdir:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # Automatic Review Round Execution
@@ -10,7 +10,7 @@ You act as the **review round orchestrator**, automatically iterating a flow equ
 
 ## Input
 
-The user may optionally specify an output base path. When the argument is `$ARGUMENTS`, interpret it as the output base path (and options). When no output base path is specified, use the project root's `.claude/tmp/` as the default.
+The user may optionally specify an output base path. When the argument is `$ARGUMENTS`, interpret it as the output base path (and options). When no output base path is specified, use `{scratch_root}/.claude/tmp/` as the default.
 
 ## Options
 
@@ -29,18 +29,18 @@ The user may optionally specify an output base path. When the argument is `$ARGU
 
 ## Worktree (`--worktree`)
 
-Under `--worktree`, the fixes are made and committed only in a separate git worktree, and the main working tree's sources stay untouched. The `.claude/` the run uses — the review documents, every phase's working directory, and the project agents / rules — is the main working tree's.
+Under `--worktree`, the fixes are made and committed only in a separate git worktree, and the sources of `{start_root}` and of the main working tree stay untouched. The `.claude/` the run uses — the review documents, every phase's working directory, and the project agents / rules — is that of `{main_root}`.
 
 Setup:
 
 1. Run `${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh create {branch}` (`{branch}`: the option's value or its default). It prints `main_root=` / `worktree_path=` / `branch=` lines; hold all three. On a non-zero exit, show its error and terminate the skill.
-2. Move the session into the worktree with a Bash `cd {worktree_path}`; sub-agents launched afterwards work there. Then, in a separate Bash call, confirm that `git rev-parse --show-toplevel` prints `{worktree_path}`; if it does not, the working directory did not persist — run the teardown and terminate. Until the teardown, run no other bare `cd`: it moves the working directory of the whole session and of every sub-agent launched afterwards. Reach another directory through a command's own option (e.g. `git -C dir`) or a subshell. Do not use `EnterWorktree` / `ExitWorktree`: their isolation rejects Write / Edit outside the worktree, including the main working tree's `.claude/tmp/`.
+2. Move the session into the worktree with a Bash `cd {worktree_path}`; sub-agents launched afterwards work there. Then, in a separate Bash call, confirm that `git rev-parse --show-toplevel` prints `{worktree_path}`; if it does not, the working directory did not persist — run the teardown and terminate. Until the teardown, run no other bare `cd`: it moves the working directory of the whole session and of every sub-agent launched afterwards. Reach another directory through a command's own option (e.g. `git -C dir`) or a subshell. Apart from the `ExitWorktree` of `rules/scratch-root.md`, do not use `EnterWorktree` / `ExitWorktree`: their isolation rejects Write / Edit outside the worktree, including the main working tree's `.claude/tmp/`.
 
-Path base: resolve the output base path (the default `.claude/tmp/` or a relative one the user gave) against `{main_root}`. Without `--worktree`, `{main_root}` is `(none)` and every path is relative to the working directory. A relative `--result` path resolves against the repository root Step 1 step 2 holds, which under `--worktree` equals `{main_root}`.
+Path base: with or without `--worktree`, `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` fixes `{start_root}` and `{scratch_root}` and the base of each path: the output base path and `--result` are its output paths. Without `--worktree`, `{main_root}` is `(none)`, also when the session started in a linked worktree, which this run did not create.
 
 Teardown — on every exit after setup, once no sub-agent is running:
 
-1. Return the session with a Bash `cd {main_root}`.
+1. Return the session with a Bash `cd '{start_root}'`.
 2. Run `${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh remove {worktree_path}`. It keeps a worktree with uncommitted changes and exits non-zero; report that worktree's path then.
 
 ## End reason
@@ -77,7 +77,7 @@ Under `--result`, every run that passes Step 1 step 3 leaves the result file at 
 - `error`: null unless `{end_reason}` is `error`; then `{round, phase, message}`. `round` is the round the run stopped in, the last round for `final-report`, and null for `init`. `phase` is `review`, `triage`, `respond`, or `resolve` for a phase error (a Step 2.5 re-run included), `divergence` for the Step 2.2 detection or investigation sub-agent, `final-report` for the Step 3 sub-agent, or `init` for a termination in Step 1. `message` is the returned `error` or the error shown.
 - `kept_worktree`: the worktree path the teardown kept; null otherwise.
 
-Write every path as the run resolved it (absolute under `--worktree`).
+Write every path as an absolute path.
 
 ## Review document file naming
 
@@ -86,7 +86,7 @@ Write every path as the run resolved it (absolute under `--worktree`).
 - The branch name is treated as a directory path — the entire branch name (including `/`) becomes the directory hierarchy.
 - On re-runs on the same branch, append a sequential number `{branch-name}_1`, `{branch-name}_2`, ... to the suffix (smallest non-existing number).
   - Example: branch `feat/add-replay`, first run → `{base-path}/feat/add-replay/review-round1.md`, re-run → `{base-path}/feat/add-replay_1/review-round1.md`
-- Default base-path: `.claude/tmp/`. Create the directory as needed.
+- Default base-path: `{scratch_root}/.claude/tmp/`. Create the directory as needed.
 
 ## Review document language
 
@@ -126,6 +126,7 @@ Variables (substitute into the template's {{...}} placeholders):
 - plugin_root: ${CLAUDE_PLUGIN_ROOT}
 - main_root: {main_root}
 - target_dir: {target_dir}
+- scratch_root: {scratch_root}
 - {the variables the Step lists}
 
 Round-specific overrides (apply after following the template's instructions):
@@ -160,10 +161,10 @@ On a phase error → end the round loop, skip the final step, go to Step 4
 ## Step 1 — Initialization
 
 1. Parse options.
-2. If `git rev-parse --show-prefix` prints a non-empty value (the session is in a subdirectory of the repository), show an error that the skill requires a session started at the repository root and terminate the skill. Otherwise hold the output of `git rev-parse --show-toplevel` as the repository root and, under `--result`, hold `{result_path}`: the `--result` value, a relative one resolved against that root.
-3. Run `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry .claude/tmp/creview-rounds-{YYYYMMDD-HHMMSS}` (the start time), which refuses a symlinked `.claude` or `.claude/tmp`; on a non-zero exit, show its error and terminate the skill. Pass this path rather than the output directory: del-tmp.sh refuses a path outside `.claude/tmp/`.
+2. If `git rev-parse --show-prefix` prints a non-empty value (the session is in a subdirectory of the repository), show an error that the skill requires a session started at the repository root and terminate the skill. Otherwise follow `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md`, with its `plugin_root` variable = `${CLAUDE_PLUGIN_ROOT}`; the run creates a worktree under `--worktree`. Under `--result`, hold `{result_path}`: the `--result` value as an absolute path (§ Worktree, Path base).
+3. Run `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry '{scratch_root}/.claude/tmp/creview-rounds-{YYYYMMDD-HHMMSS}'` (the start time), which refuses a symlinked `.claude` or `.claude/tmp`; on a non-zero exit, show its error and terminate the skill. Pass this path rather than the output directory: del-tmp.sh refuses a path outside `.claude/tmp/`.
 4. Under `--worktree`, run the setup in § Worktree.
-5. Fix `{target_dir}`, the work target every sub-agent receives: `{worktree_path}` under `--worktree`, otherwise the output of `git rev-parse --show-toplevel`.
+5. Fix `{target_dir}`, the work target every sub-agent receives: `{worktree_path}` under `--worktree`, otherwise `{start_root}`.
 6. Get the current branch name.
 7. Verify the output directory exists; if not, create it.
 8. Set the round counter to 1, `{prev_round_rev}` to `(none)`, and `{docs_divergence_rounds}` to empty.

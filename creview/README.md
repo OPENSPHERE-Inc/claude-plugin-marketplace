@@ -16,9 +16,10 @@ A multi-agent parallel code review workflow for Claude Code.
 
 Every command requires a session started at the repository root, with or
 without `--worktree`; started from a subdirectory of the repository, it stops
-with an error.
+with an error. The root of a linked worktree works as well; see
+[Starting in a linked worktree](#starting-in-a-linked-worktree).
 
-`.claude`, `.claude/tmp`, and `.claude/worktrees` in the project must not be symbolic
+`.claude`, `.claude/tmp`, and `.claude/worktrees` in the main working tree must not be symbolic
 links, even ones pointing inside the project: the bundled scripts refuse them with an error. To
 share configuration across working trees, keep it in `~/.claude/` instead.
 
@@ -126,8 +127,9 @@ together, the two options count as neither.
 - When HEAD is the pull request's head commit, the working tree is reviewed
   in place; uncommitted changes to tracked files stop the run with an error.
 - Otherwise the head commit is checked out, detached, in a temporary worktree
-  under `.claude/worktrees/`, with git hooks and the filter drivers of your git
-  configuration disabled, Git LFS smudging skipped, and symbolic links checked
+  under the main working tree's `.claude/worktrees/`, with git hooks and the
+  filter drivers of your git configuration disabled, Git LFS smudging skipped,
+  and symbolic links checked
   out as plain files holding the link target. The worktree and everything in it
   are removed, with hooks and filter drivers disabled again, at the end of the
   run. It belongs to this run only and is unrelated to `/creview:rounds --worktree`.
@@ -226,8 +228,8 @@ it. Run on their own, `/creview:triage`, `/creview:respond`, and
 `/creview:resolve` locate the document's code from the PR and Branch bullets:
 
 - With a Branch bullet, they work in place when that branch is checked out,
-  and otherwise in a temporary worktree on that local branch under
-  `.claude/worktrees/`.
+  and otherwise in a temporary worktree on that local branch under the main
+  working tree's `.claude/worktrees/`.
   - Without a local branch of that name, for example after the branch was
     deleted or for a review run in another clone, they stop with an error;
     create the branch again, such as from its remote branch, and rerun the
@@ -303,9 +305,9 @@ bullet: it holds the pull request's code, and git run in it can run the pull
 request's hooks and filters. Whatever kept such a worktree, run no git in it;
 copy out what to keep, then remove it by running
 `git worktree remove --force -- <path>` in the main working tree.
-The three skills refuse to run in a session started in a pull request worktree
-that creview added. Run by `/creview:rounds`, the three skills create no worktree and
-work where the round works.
+Run on their own, the three skills stop with an error in a session started in a
+pull request worktree that creview added. Run by `/creview:rounds`, they create
+no worktree and work where the round works.
 
 A checkout in your working tree has none of a worktree review's protections,
 and the pull request's code can run, for example in these ways:
@@ -395,8 +397,8 @@ the document has the agent files only when it is `on`.
       judges and `/creview:resolve` verifies separately, so both can become fix
       targets.
 - The document is written to `.claude/tmp/creview-triage-{timestamp}.md` or
-  `.claude/tmp/creview-resolve-{timestamp}.md`, with the header bullets of a
-  pull request review and a `- **Source:** pr-comments` bullet.
+  `.claude/tmp/creview-resolve-{timestamp}.md` in the main working tree, with
+  the header bullets of a pull request review and a `- **Source:** pr-comments` bullet.
   - When the comments hold no findings, the run ends without a document.
 - Anyone who can comment on the pull request can put text into these findings.
   - Check the persisted decisions before running `/creview:respond`, above all for
@@ -706,8 +708,8 @@ gets its Status even when the phase stops after that, for example at the
 commit, unless writing the Status itself fails, which the reported error then
 says. When the respond phase stops before its verification loop has ended,
 the edits it made so far stay uncommitted and their findings get no new
-Status. They remain in the main working tree without `--worktree`, and with it
-in the worktree, which is then kept and its path reported. Running
+Status. They remain in the working tree the run started in without
+`--worktree`, and with it in the worktree, which is then kept and its path reported. Running
 `/creview:respond` on that review document selects those findings again, so
 check or discard those edits first. The working tree can also hold changes
 made before the run and, without `--commit`, the fixes of earlier phases, which
@@ -724,19 +726,20 @@ of the final report, of the latest divergence investigation report, and of each
 round's review document, the workflow and interpretation test warnings, the
 error, and the worktree left behind, if any. Under `--on-divergence stop`, the
 divergence investigation report's path is null when the latest investigation
-returned no report. A relative `--result` path
-resolves against the repository root, which under `--worktree` is the main
-working tree's root. The paths in the file are absolute under `--worktree`;
-without it, they are relative to the repository root, or absolute when the
-output base path is absolute. The output base path is the run's positional
-argument, `.claude/tmp/` by default, and the run writes its review documents
-and reports under it.
+returned no report. The paths in the file are absolute. The output base path is
+the run's positional argument, the main working tree's `.claude/tmp/` by
+default, and the run writes its review documents and reports under it. A
+relative output base path or `--result` path resolves against the main working
+tree's root, with or without `--worktree`.
 
 The run writes the file whenever it gets past its checks that the session
-started at the repository root and that `.claude` and `.claude/tmp` are not
-symbolic links, including when a phase stops on an error and when the run fails
-during initialization, such as when the worktree cannot be created, unless
-writing the file itself fails, which the completion report then states. A run
+started at the repository root, that a session in a linked worktree can work
+with the main working tree (see
+[Starting in a linked worktree](#starting-in-a-linked-worktree)), and that
+`.claude` and `.claude/tmp` are not symbolic links, including when a phase
+stops on an error and when the run fails during initialization, such as when
+the worktree cannot be created, unless writing the file itself fails, which the
+completion report then states. A run
 that ends before those checks, or is interrupted before its end, writes no
 file. In none of these cases does the run remove a file already at the path, so
 pass a path where no file exists, or delete the file before the run, and treat
@@ -765,11 +768,13 @@ a missing file as an error. The end reason is one of:
   The run then writes no final report.
 
 `/creview:rounds` takes a `--worktree[=branch]` option (default OFF) that runs
-every round in a separate git worktree under `.claude/worktrees/`, so the
-fixes never touch the main working tree's sources. The worktree checks out
+every round in a separate git worktree under the main working tree's
+`.claude/worktrees/`, so the fixes never touch the sources of the working tree
+you start in. The worktree checks out
 `branch` — an existing local branch as is, or a new one created from the
-current HEAD; without `=branch`, a new branch `creview-rounds-{timestamp}` is
-created. The branch checked out in the main working tree cannot be used,
+`HEAD` of the working tree you start in; without `=branch`, a new branch
+`creview-rounds-{timestamp}` is created. A branch checked out in any working
+tree of the repository, the one you start in included, cannot be used,
 because git does not check out one branch in two worktrees. Enabling it
 enables `--commit`. The review documents, the final report, and every phase's
 working directory stay in the main working tree's `.claude/tmp/`, and the
@@ -778,9 +783,9 @@ the main working tree.
 Every sub-agent receives the worktree as its work target (`target_dir`) and
 writes only under it, to its working directory, and to the output paths it is
 given; any other path, the main working tree included, is read-only.
-The worktree starts from committed state — the current HEAD for a new branch,
-the tip of an existing one — so uncommitted changes in the main working tree
-are not part of the run. Gitignored dependencies, virtual environments, build
+The worktree starts from committed state — that `HEAD` for a new branch,
+the tip of an existing one — so uncommitted changes in the working tree you
+start in are not part of the run. Gitignored dependencies, virtual environments, build
 directories, and `.env` are absent from the worktree as well, and so are the
 contents of submodules, which `git worktree add` does not initialize; the build
 and tests must therefore pass in a fresh checkout. Dependency installation and
@@ -837,6 +842,48 @@ launcher made is still running, the refused launches count as failed launches:
 goes on without the challenges it could not launch. In that case, wait for
 other agents to finish, or raise the cap, and run again.
 
+## Starting in a linked worktree
+
+Every command can start in the main working tree or in a linked git worktree of
+the repository. The working tree the session is in at the start is the
+**starting tree**. When it is a linked worktree, the files of the run still go
+to the main working tree, while the sources come from the starting tree. One
+kind of linked worktree is an exception: run on their own, `/creview:triage`,
+`/creview:respond`, and `/creview:resolve` stop with an error in a pull request
+worktree that creview added. Start the session in the main working tree for them.
+
+- **Files of the run** — by default, the review documents, the reports, and the
+  working directories are under the main working tree's `.claude/tmp/`. The
+  worktrees a run creates are under its `.claude/worktrees/`, not nested in the
+  starting tree.
+- **Relative paths** — a relative output path, such as the output base path of
+  `/creview:rounds`, resolves against the main working tree's root. The
+  relative path of a review document given to a command resolves against the
+  starting tree when the file exists there, otherwise against the main working
+  tree's root.
+- **Sources** — without a worktree of its own, a run reviews and fixes the
+  sources of the starting tree. The session is in the starting tree again at the
+  end.
+- **No main working tree** — the starting tree takes the main working tree's
+  place when git names none: in a bare repository, and in a linked worktree of a
+  submodule or of a repository with a separate git directory.
+- **Isolated sessions** — a session that entered its worktree with the
+  `EnterWorktree` tool, or was started with `claude --worktree`, is isolated and
+  cannot write to the main working tree. When the starting tree is a linked
+  worktree, the command always calls `ExitWorktree`:
+  - In either kind of session, the call lifts the isolation and keeps the
+    worktree and its branch. The command says so on the console, and the session
+    stays without the isolation after the run.
+  - In a session without isolation, the call changes nothing, and the run goes
+    on.
+- **Access to the main working tree** — the command checks at the start that it
+  can write to the main working tree's `.claude/tmp/`, and stops with an error
+  when it cannot, rather than put the files in the starting tree. When the main
+  working tree is outside the session's working directories, add it with
+  `/add-dir`, or start the session there.
+
+`rules/scratch-root.md` holds these rules.
+
 ## Reviewer / fixer agents
 
 Apart from the bundled agents listed at the end of this section, this plugin
@@ -876,14 +923,17 @@ this way in its final report.
 
 - `rules/` — `comment.md`, `document.md`, `review.md`, `wontfix.md`, `sub-agent.md`,
   `adr-format.md`, `doc-worktree.md`, `pr-comment-doc.md`, `contract-style-prompts.md`,
-  `prompt.md` (only the rules the skills reference).
+  `prompt.md`, `scratch-root.md` (only the rules the skills reference).
 - `scripts/` — `fetch-diff.sh`, `render-review.py`, `del-tmp.sh`,
   `check-jsonl.py` (sub-agents check with it that each line of a `.jsonl` they
   wrote is one JSON object),
   `lib/scratch-guard.py` (the shared `.claude/tmp/` containment check used by
   `fetch-diff.sh` / `del-tmp.sh`; from a linked worktree it also accepts the
-  `.claude/tmp/` of another working tree of the same repository),
-  `worktree.sh` (creates and removes the `--worktree` worktree),
+  `.claude/tmp/` of another working tree of the same repository. With
+  `--main-root`, it finds the main working tree's root, for the skills,
+  `worktree.sh`, and `gh-pr.py`),
+  `worktree.sh` (creates the `--worktree` worktree under the main working
+  tree's `.claude/worktrees/`, and removes it),
   `compile-pr-comments.py` (builds a review document from the findings extracted
   from a pull request's comments), and `gh-pr.py`
   (resolves a pull request and checks its head commit out in a worktree, finds

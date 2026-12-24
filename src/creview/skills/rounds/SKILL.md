@@ -1,7 +1,7 @@
 ---
 name: rounds
 description: レビュー・トリアージ・対応・検証を複数ラウンド自動で繰り返し、対応すべき指摘がなくなるまで反復する
-allowed-tools: Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls:*), Bash(find:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(mkdir:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh:*)
+allowed-tools: Agent, ExitWorktree, Read, Write, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls:*), Bash(find:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(mkdir:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # レビューラウンド自動実行
@@ -10,7 +10,7 @@ allowed-tools: Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls
 
 ## 入力
 
-ユーザーはオプションで出力ベースパスを指定できる。引数が `$ARGUMENTS` の場合、出力ベースパス（およびオプション）として解釈する。出力ベースパスが指定されない場合は、プロジェクトルートの `.claude/tmp/` をデフォルトとして使用する。
+ユーザーはオプションで出力ベースパスを指定できる。引数が `$ARGUMENTS` の場合、出力ベースパス（およびオプション）として解釈する。出力ベースパスが指定されない場合は、`{scratch_root}/.claude/tmp/` をデフォルトとして使用する。
 
 ## オプション
 
@@ -29,18 +29,18 @@ allowed-tools: Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls
 
 ## ワークツリー（`--worktree`）
 
-`--worktree` 指定時、修正とコミットは別の git ワークツリー内でのみ行い、メイン作業ツリーのソースには触れない。実行が使う `.claude/`（レビュードキュメント、各フェーズの作業用ディレクトリ、プロジェクトの agents / rules）はメイン作業ツリーのものとする。
+`--worktree` 指定時、修正とコミットは別の git ワークツリー内でのみ行い、`{start_root}` のソースにもメイン作業ツリーのソースにも触れない。実行が使う `.claude/`（レビュードキュメント、各フェーズの作業用ディレクトリ、プロジェクトの agents / rules）は `{main_root}` のものとする。
 
 セットアップ:
 
 1. `${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh create {branch}` を実行する（`{branch}`: オプションの値またはそのデフォルト）。出力される `main_root=` / `worktree_path=` / `branch=` の各行を 3 つとも保持する。非ゼロ終了した場合はそのエラーを表示してスキルを終了する。
-2. Bash の `cd {worktree_path}` でセッションをワークツリーへ移す。以降に起動するサブエージェントはそこで作業する。続けて別の Bash 呼び出しで `git rev-parse --show-toplevel` が `{worktree_path}` を出力することを確認し、出力しない場合は作業ディレクトリが持続していないので、ティアダウンを実行して終了する。ティアダウンまでは、ほかに素の `cd` を実行しない: セッション全体と以降に起動するサブエージェントの作業ディレクトリが動く。別のディレクトリにはコマンド自身のオプション（例: `git -C dir`）かサブシェルで到達する。`EnterWorktree` / `ExitWorktree` は使わない: その隔離はワークツリー外（メイン作業ツリーの `.claude/tmp/` を含む）への Write / Edit を拒否する。
+2. Bash の `cd {worktree_path}` でセッションをワークツリーへ移す。以降に起動するサブエージェントはそこで作業する。続けて別の Bash 呼び出しで `git rev-parse --show-toplevel` が `{worktree_path}` を出力することを確認し、出力しない場合は作業ディレクトリが持続していないので、ティアダウンを実行して終了する。ティアダウンまでは、ほかに素の `cd` を実行しない: セッション全体と以降に起動するサブエージェントの作業ディレクトリが動く。別のディレクトリにはコマンド自身のオプション（例: `git -C dir`）かサブシェルで到達する。`rules/scratch-root.md` の `ExitWorktree` を除き、`EnterWorktree` / `ExitWorktree` は使わない: その隔離はワークツリー外（メイン作業ツリーの `.claude/tmp/` を含む）への Write / Edit を拒否する。
 
-パスの基点: 出力ベースパス（デフォルトの `.claude/tmp/`、またはユーザーが指定した相対パス）は `{main_root}` を基点に解決する。`--worktree` を指定しない場合、`{main_root}` は `(該当なし)` で、すべてのパスは作業ディレクトリ基準とする。相対の `--result` のパスは、ステップ 1 手順 2 が保持するリポジトリのルートを基点に解決する。`--worktree` 指定時、このルートは `{main_root}` と一致する。
+パスの基点: `--worktree` の有無によらず、`${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` が `{start_root}` と `{scratch_root}`、および各パスの基点を確定する: 出力ベースパスと `--result` は同ルールの出力先である。`--worktree` を指定しない場合、`{main_root}` は `(該当なし)` とする。セッションがリンクワークツリーで始まった場合も同じである: この実行が作ったツリーではない。
 
 ティアダウン — セットアップ後のあらゆる終了経路で、稼働中のサブエージェントがなくなってから実行する:
 
-1. Bash の `cd {main_root}` でセッションを戻す。
+1. Bash の `cd '{start_root}'` でセッションを戻す。
 2. `${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh remove {worktree_path}` を実行する。未コミットの変更があるワークツリーは残して非ゼロ終了するので、その場合はそのワークツリーのパスを報告する。
 
 ## 終了理由
@@ -77,7 +77,7 @@ allowed-tools: Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls
 - `error`: `{end_reason}` が `error` でなければ null。`error` なら `{round, phase, message}`。`round` は実行が止まったラウンドで、`final-report` では最終ラウンド、`init` では null。`phase` は、フェーズの error（ステップ 2.5 での再実行を含む）では `review`、`triage`、`respond`、`resolve` のいずれか、ステップ 2.2 の検出・調査サブエージェントでは `divergence`、ステップ 3 のサブエージェントでは `final-report`、ステップ 1 での終了では `init`。`message` は返された `error`、または表示したエラー。
 - `kept_worktree`: ティアダウンが残したワークツリーのパス。それ以外は null。
 
-パスはすべて実行が解決した形で書く（`--worktree` 指定時は絶対パス）。
+パスはすべて絶対パスで書く。
 
 ## レビュードキュメントのファイル命名
 
@@ -86,7 +86,7 @@ allowed-tools: Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls
 - ブランチ名はディレクトリパスとして扱う — ブランチ名全体（`/` を含む）がそのままディレクトリ階層になる。
 - 同一ブランチでの再実行時は `{branch-name}_1`、`{branch-name}_2`、... と末尾に連番を付ける（存在しない最小番号）。
   - 例: ブランチ `feat/add-replay` の初回 → `{base-path}/feat/add-replay/review-round1.md`、再実行 → `{base-path}/feat/add-replay_1/review-round1.md`
-- デフォルトの base-path: `.claude/tmp/`。必要に応じてディレクトリを作成する。
+- デフォルトの base-path: `{scratch_root}/.claude/tmp/`。必要に応じてディレクトリを作成する。
 
 ## レビュードキュメントの言語
 
@@ -126,6 +126,7 @@ allowed-tools: Agent, Read, Write, Glob, Grep, Bash(cd:*), Bash(grep:*), Bash(ls
 - plugin_root: ${CLAUDE_PLUGIN_ROOT}
 - main_root: {main_root}
 - target_dir: {target_dir}
+- scratch_root: {scratch_root}
 - {各ステップが挙げる変数}
 
 ラウンド固有のオーバーライド（テンプレートの指示に従った後に適用）:
@@ -160,10 +161,10 @@ Round 2 開始（前ラウンドのレビュードキュメントは渡さない
 ## ステップ 1 — 初期化
 
 1. オプションを解析する。
-2. `git rev-parse --show-prefix` の出力が空でない（セッションがリポジトリのサブディレクトリにある）場合は、スキルにはリポジトリルートでの起動が必要である旨のエラーを表示してスキルを終了する。そうでなければ `git rev-parse --show-toplevel` の出力をリポジトリのルートとして保持し、`--result` 指定時は `{result_path}` を保持する: `--result` の値で、相対パスならそのルートを基点に解決したもの。
-3. `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry .claude/tmp/creview-rounds-{YYYYMMDD-HHMMSS}`（開始時刻）を実行する。シンボリックリンクの `.claude` または `.claude/tmp` はこれで拒否される。非ゼロ終了した場合はそのエラーを表示してスキルを終了する。出力ディレクトリではなくこのパスを渡す: del-tmp.sh は `.claude/tmp/` の外のパスを拒否する。
+2. `git rev-parse --show-prefix` の出力が空でない（セッションがリポジトリのサブディレクトリにある）場合は、スキルにはリポジトリルートでの起動が必要である旨のエラーを表示してスキルを終了する。そうでなければ `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` に従う。その `plugin_root` 変数は `${CLAUDE_PLUGIN_ROOT}` とする。`--worktree` 指定時の実行はワークツリーを作る。`--result` 指定時は `{result_path}` を保持する: `--result` の値を絶対パスにしたもの（§ ワークツリー のパスの基点）。
+3. `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry '{scratch_root}/.claude/tmp/creview-rounds-{YYYYMMDD-HHMMSS}'`（開始時刻）を実行する。シンボリックリンクの `.claude` または `.claude/tmp` はこれで拒否される。非ゼロ終了した場合はそのエラーを表示してスキルを終了する。出力ディレクトリではなくこのパスを渡す: del-tmp.sh は `.claude/tmp/` の外のパスを拒否する。
 4. `--worktree` 指定時は § ワークツリー のセットアップを実行する。
-5. すべてのサブエージェントが受け取る作業対象 `{target_dir}` を確定する: `--worktree` 指定時は `{worktree_path}`、それ以外は `git rev-parse --show-toplevel` の出力。
+5. すべてのサブエージェントが受け取る作業対象 `{target_dir}` を確定する: `--worktree` 指定時は `{worktree_path}`、それ以外は `{start_root}`。
 6. 現在のブランチ名を取得する。
 7. 出力ディレクトリの存在を確認し、なければ作成する。
 8. ラウンドカウンターを 1、`{prev_round_rev}` を `(該当なし)`、`{docs_divergence_rounds}` を空に設定する。
