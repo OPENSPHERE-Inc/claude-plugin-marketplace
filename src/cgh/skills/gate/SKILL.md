@@ -1,7 +1,7 @@
 ---
 name: gate
 description: URL で指定されたセルフレビュー済みの GitHub プルリクエストにマージゲートを実施し、壊れたコード、リグレッション、記録されていない残余（既定では、ドキュメント、コードコメント、プルリクエストのタイトルや説明にだけある問題は数えない）がなくこのままマージできるかを判定して、ユーザーの指示を受けて PASS または BLOCK を指摘とともに投稿する。修正後にパスするまで繰り返し実行する。2 回目以降は前回までの指摘を確認する。プルリクエストをマージしてよいか問われたときに使う。承認もマージも行わない。
-allowed-tools: Skill, Agent, Read, Write, Edit, Glob, Grep, Bash(mkdir:*), Bash(git rev-parse:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*)
+allowed-tools: Skill, Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(git rev-parse:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # プルリクエストマージゲート

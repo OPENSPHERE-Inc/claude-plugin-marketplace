@@ -1,7 +1,7 @@
 ---
 name: review
 description: Review a GitHub pull request given by URL with /creview:start and /creview:triage, then, on the user's instruction, post the findings to it as a Request Changes or Comment review. Use when the user asks to review a pull request and post the review on GitHub. It never approves.
-allowed-tools: Skill, Agent, Read, Write, Edit, Glob, Grep, Bash(mkdir:*), Bash(git rev-parse:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*)
+allowed-tools: Skill, Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(git rev-parse:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # Pull Request Review

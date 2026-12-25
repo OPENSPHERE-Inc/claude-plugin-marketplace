@@ -8,16 +8,20 @@ The plugin never approves, merges, pushes, or marks a thread resolved.
 
 ## Requirements
 
-- The `creview` plugin, version 0.25.0 or later, which Claude Code installs with `cgh` as a
+- The `creview` plugin, version 0.25.1 or later, which Claude Code installs with `cgh` as a
   dependency, and what it needs for a pull request: an authenticated GitHub CLI (`gh`), Git 2.41
   or later, `python3` (3.9 or later) on the `PATH`, and a clone with the pull request's
   repository as a remote. The skills refuse a pull request of any other repository.
 - A pull request that is open when the skill starts. When it is merged after you push,
   `/cgh:respond` can still post its replies.
-- A session started at the repository root.
-- A project whose `.claude`, `.claude/tmp`, and `.claude/worktrees` are not symbolic links, even
-  ones pointing inside the project: the bundled scripts refuse them with an error. To share
-  configuration across working trees, keep it in `~/.claude/` instead.
+- A session started at the repository root. It can be the root of a linked worktree: the review
+  documents and the other files of the run still go to the main working tree's `.claude/tmp/`,
+  which the session must be able to write to. See
+  [Starting in a linked worktree](../creview/README.md#starting-in-a-linked-worktree) in the
+  creview README.
+- A main working tree whose `.claude`, `.claude/tmp`, and `.claude/worktrees` are not symbolic
+  links, even ones pointing inside the project: the bundled scripts refuse them with an error. To
+  share configuration across working trees, keep it in `~/.claude/` instead.
 
 ## Skills
 

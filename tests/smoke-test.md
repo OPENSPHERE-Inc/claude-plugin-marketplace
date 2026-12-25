@@ -124,6 +124,37 @@ marketplace and exercise the scenarios below.
   - Its `review_base` in `state.jsonl` is that name.
   - Its Round 1 review document, the first entry of `doc_paths` in its `rounds-result.jsonl`,
     names that turning point as the base in the scope its header gives.
+- A run that starts in a linked worktree, for each of `/cdev:loop`, `/cdev:coding` without
+  `--worktree`, and `/creview:rounds` without `--worktree`.
+  Give `/cdev:loop` the options of its first run above.
+  Before each run, start a new session at the main working tree's root and have Claude enter a
+  clean linked worktree with `EnterWorktree`, one whose `HEAD` is a commit the main working
+  tree's `HEAD` does not have.
+  Check that:
+  - The console states that the worktree remains and that the session is no longer isolated.
+  - The run directory of `/cdev:loop`, the design documents of `/cdev:coding`, and the review
+    documents of `/creview:rounds` are under the main working tree's `.claude/tmp/`, and the run
+    wrote nothing under the linked worktree's `.claude/tmp/`.
+  - While a coding or review phase of `/cdev:loop` runs, `git worktree list` shows the phase's
+    worktree directly under the main working tree's `.claude/worktrees/`, not under the linked
+    worktree.
+  - `start_commit` in the `state.jsonl` of `/cdev:loop` is the linked worktree's `HEAD`.
+  - `/cdev:coding` and `/creview:rounds` edit the sources of the linked worktree, and
+    `/cdev:loop` edits those of neither tree. No run changes the main working tree's sources.
+  - After the run, `git rev-parse --show-toplevel` in the session prints the linked worktree, and
+    `git worktree list` still shows it.
+- A request in ordinary text, not a slash command, to run `cdev:loop` on a small task with
+  `--cleanup` and the options of its first run above, which also asks to create a suitably named
+  branch and commit to it, without giving a name.
+  The ordinary text also exercises what Claude does before the skill loads.
+  Check that:
+  - Claude creates no branch and no worktree before the skill starts.
+  - `branch` in `state.jsonl` follows the repository's branch naming and tells what the task is,
+    and `task` holds no request for a branch.
+  - The only branches the run adds are `{branch}`, `{branch}-g1`, and `{branch}-tp/*`, and
+    `git worktree list` prints the same as before the run.
+  - `{branch}` is at `cleanup.commit` and `{branch}-g1` is at `cleanup.head`, with
+    `cleanup.skipped` and `cleanup.fallback` null.
 
 Exercise `/cgh:review`, `/cgh:gate`, `/cgh:respond`, and `/cgh:resolve` on a pull request of a
 scratch repository: they post to GitHub under your account.

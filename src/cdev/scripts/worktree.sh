@@ -3,16 +3,19 @@
 # Usage: <path>/worktree.sh create <branch>
 #        <path>/worktree.sh remove <worktree-path>
 #
-# create: adds a worktree at <toplevel>/.claude/worktrees/<branch, "/" → "-">
+# create: adds a worktree at <main_root>/.claude/worktrees/<branch, "/" → "-">
 #   checking out <branch>: an existing local branch as is, a missing one created
-#   from HEAD. Prints three lines: main_root=<toplevel>, worktree_path=<path>,
-#   branch=<branch>. A symlinked .claude or .claude/worktrees is an error.
+#   from the HEAD of the current working tree. <main_root> is the root of the main
+#   working tree, also from a linked worktree, as lib/scratch-guard.py --main-root
+#   prints it. Prints three lines: main_root=<main_root>, worktree_path=<path>,
+#   branch=<branch>. A symlinked .claude or .claude/worktrees there is an error.
 # remove: removes a worktree that has no uncommitted changes; the branch is kept.
 #   A dirty worktree is left in place and the script exits non-zero.
 #   Gitignored files do not count as changes and are deleted with the worktree.
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="${1:?Error: mode (create|remove) argument required}"
 
 case "${MODE}" in
@@ -24,7 +27,7 @@ case "${MODE}" in
             echo "Error: invalid branch name: ${2}" >&2
             exit 1
         fi
-        MAIN_ROOT="$(git rev-parse --show-toplevel)"
+        MAIN_ROOT="$(python3 "${SCRIPT_DIR}/lib/scratch-guard.py" --main-root)"
         # git would add the worktree at a symlink's target, outside the repository.
         for LINK in "${MAIN_ROOT}/.claude" "${MAIN_ROOT}/.claude/worktrees"; do
             if [[ -L "${LINK}" ]]; then

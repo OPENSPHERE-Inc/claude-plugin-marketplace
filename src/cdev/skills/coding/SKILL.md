@@ -1,7 +1,7 @@
 ---
 name: coding
 description: ペアレビューセルを用いて、設計セルステップ・コーディングセルステップ・QA ゲートでコーディングタスクをエンドツーエンドに統括する、常駐エージェントチーム方式のワークフロー。AI 向けプロンプトファイルには、コーディングセルでのプロンプト規律セルフチェックと圧縮、QA ゲートでの解釈テストも行う。reviewer は対象プロジェクトのエージェントから自動選定する。ユーザーがリポジトリ内での機能の実装・変更の構築・コーディングタスクの遂行を求めたとき、リポジトリ内の AI 向けプロンプトファイル（エージェント定義・SKILL.md・ルール・スラッシュコマンド・プロンプトテンプレート）の作成や修正を含め、能動的に使用する。リポジトリ外のファイル（`~/.claude/` 配下など）、1 体のエージェントで直接済む小さな編集（ルールへの 1 項目の追記など）、ファイルになっていないプロンプトの起草、`--worktree` なしでの未コミットの変更がある作業ツリーには使わない。バックグラウンドのサブエージェント（Agent の run_in_background）とエージェント間メッセージング（SendMessage）が利用可能なランタイムを要する。
-allowed-tools: Agent, SendMessage, TaskStop, TodoWrite, Read, Write, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(grep:*), Bash(ls:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git status:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(git add:*), Bash(git commit:*), Bash(git reset -q), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/restore.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py:*)
+allowed-tools: Agent, ExitWorktree, SendMessage, TaskStop, TodoWrite, Read, Write, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(grep:*), Bash(ls:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git status:*), Bash(git branch:*), Bash(git rev-parse:*), Bash(git add:*), Bash(git commit:*), Bash(git reset -q), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/restore.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/commit-plan.py:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # マルチエージェントコーディング
@@ -38,11 +38,11 @@ QA ゲートは反映先リポジトリのビルド定義（`build-format.md` / 
 ### 出力先（`{design_dir}`）
 
 - `--output` 指定があればその値。
-- 指定がない場合のデフォルト: `.claude/tmp/cdev-coding-{timestamp}-design/`。`{tmp_dir}` 配下には置かない（ステップ 5 で削除されるため）。
+- 指定がない場合のデフォルト: `{scratch_root}/.claude/tmp/cdev-coding-{timestamp}-design/`。`{tmp_dir}` 配下には置かない（ステップ 5 で削除されるため）。
 
 ### 結果ファイル（`--result`）
 
-Write ツールで 1 つの JSON オブジェクトを 1 行で書く。既存のファイルは置き換え、親ディレクトリがなければ作る。ファイルが既にある場合は先に Read する: Write は、このセッションで Read していないファイルの置き換えを拒否する。ステップ 5 の手順 5 で書くほか、ステップ 5 に至らないあらゆる終了 — § 動作要件 と § 信頼前提 による中止、およびステップ 1 での各終了 — でも、終了する前に書く。ワークツリーのセットアップ後の終了では、ティアダウンの後に書く。`.claude` か `.claude/tmp` がシンボリックリンクの間は書かない: ステップ 1 手順 5 の `del-tmp.sh` を通過する前の終了では、先に `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry {tmp_dir}` を実行し（ステップ 1 より前の終了では、その時点で `{timestamp}` を確定する）、ゼロ終了したときだけ書き、非ゼロ終了の場合はそのエラーをコンソールに表示して終了する。書いたファイルを `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py {path}` で検証する。エラーなら修正して、もう 1 度だけ検証する。書き込みか 2 度目の検証が失敗した場合は、エラーをコンソールに表示し、それ以外は何も変えない。
+Write ツールで 1 つの JSON オブジェクトを 1 行で書く。既存のファイルは置き換え、親ディレクトリがなければ作る。ファイルが既にある場合は先に Read する: Write は、このセッションで Read していないファイルの置き換えを拒否する。ステップ 5 の手順 5 で書くほか、ステップ 5 に至らないあらゆる終了 — § 動作要件 と § 信頼前提 による中止、およびステップ 1 での各終了 — でも、終了する前に書く。ワークツリーのセットアップ後の終了では、ティアダウンの後に書く。ステップ 1 の手順 1 が `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` に従う前の終了（サブディレクトリで開始したセッションの終了を含む）では、先に同ルールに従う。同ルール自体がスキルを終了させる場合は、結果ファイルを書かない。`.claude` か `.claude/tmp` がシンボリックリンクの間は書かない: ステップ 1 手順 5 の `del-tmp.sh` を通過する前の終了では、先に `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry {tmp_dir}` を実行し（ステップ 1 より前の終了では、その時点で `{timestamp}` を確定する）、ゼロ終了したときだけ書き、非ゼロ終了の場合はそのエラーをコンソールに表示して終了する。書いたファイルを `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/check-jsonl.py {path}` で検証する。エラーなら修正して、もう 1 度だけ検証する。書き込みか 2 度目の検証が失敗した場合は、エラーをコンソールに表示し、それ以外は何も変えない。
 
 ```json
 {"committed": true, "commit": "<sha>", "commit_count": 1, "commit_warning": null,
@@ -86,18 +86,18 @@ Write ツールで 1 つの JSON オブジェクトを 1 行で書く。既存�
 
 ## ワークツリー（`--worktree`）
 
-`--worktree` 指定時、ソースの変更とコミットは別の git ワークツリー内でのみ行い、メイン作業ツリーのソースには触れない。実行が使う `.claude/`（`{tmp_dir}`、設計ドキュメント、プロジェクトの agents / rules）はメイン作業ツリーのものとする。
+`--worktree` 指定時、ソースの変更とコミットは別の git ワークツリー内でのみ行い、`{start_root}` のソースにもメイン作業ツリーのソースにも触れない。実行が使う `.claude/`（`{tmp_dir}`、設計ドキュメント、プロジェクトの agents / rules）は `{main_root}` のものとする。
 
 セットアップ:
 
 1. `${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh create {branch}` を実行する（`{branch}`: オプションの値またはそのデフォルト）。出力される `main_root=` / `worktree_path=` / `branch=` の各行を 3 つとも保持する。非ゼロ終了した場合はそのエラーを表示してスキルを終了する。
-2. Bash の `cd {worktree_path}` でセッションをワークツリーへ移す。以降に spawn する teammate はそこで作業する。続けて別の Bash 呼び出しで `git rev-parse --show-toplevel` が `{worktree_path}` を出力することを確認し、出力しない場合は作業ディレクトリが持続していないので、ティアダウンを実行して終了する。ティアダウンまでは、ほかに素の `cd` を実行しない: セッション全体と以降に起動するサブエージェントの作業ディレクトリが動く。別のディレクトリにはコマンド自身のオプション（例: `git -C dir`）かサブシェルで到達する。`EnterWorktree` / `ExitWorktree` は使わない: その隔離はワークツリー外（メイン作業ツリーの `.claude/tmp/` を含む）への Write / Edit を拒否する。
+2. Bash の `cd {worktree_path}` でセッションをワークツリーへ移す。以降に spawn する teammate はそこで作業する。続けて別の Bash 呼び出しで `git rev-parse --show-toplevel` が `{worktree_path}` を出力することを確認し、出力しない場合は作業ディレクトリが持続していないので、ティアダウンを実行して終了する。ティアダウンまでは、ほかに素の `cd` を実行しない: セッション全体と以降に起動するサブエージェントの作業ディレクトリが動く。別のディレクトリにはコマンド自身のオプション（例: `git -C dir`）かサブシェルで到達する。`rules/scratch-root.md` の `ExitWorktree` を除き、`EnterWorktree` / `ExitWorktree` は使わない: その隔離はワークツリー外（メイン作業ツリーの `.claude/tmp/` を含む）への Write / Edit を拒否する。
 
-パスの基点: `{tmp_dir}`、デフォルトの `{design_dir}`、相対パスの `--output`・`--handoff`・`--result` は、セットアップ後は `{main_root}` を基点に解決する。セットアップより前と、`--worktree` を指定しない実行の全体では、`git rev-parse --show-toplevel` の出力を基点に解決する。これはセットアップが `main_root=` として出力するパスと同じである。ステップ 1 手順 1 の `--handoff` の確認と、そこでの終了時に書く結果ファイルもこれに従い、サブディレクトリで開始したセッションも含む。タスク指定はそのまま team-analysis へ渡す。teammate は `${CLAUDE_PLUGIN_ROOT}/rules/teammate.md` に従ってそのパスを `{target_dir}` 基準で解決し、`{target_dir}` 外の絶対パスは読み取り専用の参照とする。`--worktree` を指定しない場合、`{main_root}` は `(none)` とする。
+パスの基点: `--worktree` の有無によらず、`${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` が `{start_root}` と `{scratch_root}`、および各パスの基点を確定する: `{tmp_dir}`、`{design_dir}`、`--result` は同ルールの出力先、`--handoff` は入力ファイルである。タスク指定はそのまま team-analysis へ渡す。teammate は `${CLAUDE_PLUGIN_ROOT}/rules/teammate.md` に従ってそのパスを `{target_dir}` 基準で解決し、`{target_dir}` 外の絶対パスは読み取り専用の参照とする。`--worktree` を指定しない場合、`{main_root}` は `(none)` とする。セッションがリンクワークツリーで始まった場合も同じである: この実行が作ったツリーではない。
 
 ティアダウン — セットアップ後のあらゆる終了経路で、起動した teammate を停止（Step 5 の手順 2）してから実行する:
 
-1. Bash の `cd {main_root}` でセッションを戻す。
+1. Bash の `cd '{start_root}'` でセッションを戻す。
 2. `${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh remove {worktree_path}` を実行する。未コミットの変更があるワークツリーは残して非ゼロ終了するので、その場合はそのワークツリーのパスを報告する。
 
 ## チームモデル
@@ -155,7 +155,7 @@ reviewer が `Critical` の不一致をエスカレーションした場合、�
 ## 作業用ディレクトリ
 
 ```
-{tmp_dir} = .claude/tmp/cdev-coding-{timestamp}/
+{tmp_dir} = {scratch_root}/.claude/tmp/cdev-coding-{timestamp}/
 {tmp_dir}/team.jsonl               ← team-analysis の結果（roster。リーダーが読む）
 {tmp_dir}/team-reassign.jsonl      ← チーム再編成の結果（coder / writer / reviewer。リーダーが読む）
 {tmp_dir}/baseline-tree            ← コーディング開始前の作業ツリースナップショット（差分の基点）
@@ -172,9 +172,9 @@ reviewer が `Critical` の不一致をエスカレーションした場合、�
 
 ## ステップ 1 — チーム編成とペアリング
 
-1. `git rev-parse --show-prefix` の出力が空でない（セッションがリポジトリのサブディレクトリにある）場合は、スキルにはリポジトリルートでの起動が必要である旨のエラーを表示してスキルを終了する。続いて、`--team-tag` が § オプション の示す形式でないか、`--handoff` が既存のファイルでない場合は、エラーを表示してスキルを終了する。
+1. `git rev-parse --show-prefix` の出力が空でない（セッションがリポジトリのサブディレクトリにある）場合は、スキルにはリポジトリルートでの起動が必要である旨のエラーを表示してスキルを終了する。次に `${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` に従う。その `plugin_root` 変数は `${CLAUDE_PLUGIN_ROOT}` とする。`--worktree` 指定時の実行はワークツリーを作る。続いて、`--team-tag` が § オプション の示す形式でないか、`--handoff` が既存のファイルでない場合は、エラーを表示してスキルを終了する。
 2. `--worktree` 指定時は § ワークツリー のセットアップを実行する。
-3. すべての teammate が受け取る作業対象 `{target_dir}` を確定する: `--worktree` 指定時は `{worktree_path}`、それ以外は `git rev-parse --show-toplevel` の出力。
+3. すべての teammate が受け取る作業対象 `{target_dir}` を確定する: `--worktree` 指定時は `{worktree_path}`、それ以外は `{start_root}`。
 4. 本スキルはクリーンな作業ツリーでのみ動作する: `git status --porcelain -uall` を実行し、`.claude/tmp/` 配下、`.claude/worktrees/` 配下、`--output` の指定先配下、`--handoff` と `--result` のファイルを除く出力が非空（ステージ済み・未ステージ・未追跡のいずれかが存在）ならエラーメッセージをコンソールに表示してスキルを終了する。これらには過去の実行の設計ドキュメントと `--worktree` 実行のワークツリーが残るため除外する。
 5. `{tmp_dir}` と `{design_dir}` を確定する。作成する前に、シンボリックリンクの `.claude` を拒否する `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry {tmp_dir}` を実行し、非ゼロ終了の場合はそのエラーを表示してスキルを終了する。両者を作成する（`mkdir -p`）。続いてコーディング開始前のベースラインを記録する: `${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh snapshot {tmp_dir}/baseline-tree`。あわせて、`HEAD` のコミットを `{start_head}`、現在のブランチを `{start_branch}`（detached `HEAD` ではなし）として記録する。
 6. コンソールに表示する: `## Step 1 — Team formation`。

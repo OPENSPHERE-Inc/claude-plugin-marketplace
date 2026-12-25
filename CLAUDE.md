@@ -170,6 +170,15 @@ These hold across skills; a change that breaks one breaks a workflow silently.
   points live under `{branch}-tp/` because `refs/heads/{branch}` cannot coexist with
   `refs/heads/{branch}/...`. The `--cleanup` restack builds commits without touching any
   ref, the shared index, or the working tree.
+- **`rules/scratch-root.md` decides where run files go.** A leader takes `{scratch_root}` from
+  it, or from its launch prompt when an upper flow passes one, and resolves default and relative
+  output paths against it. It is the main working tree's root, also when the session starts in a
+  linked worktree, or the starting tree's root when git can name no main one. Use neither of
+  these in its place:
+  - `git rev-parse --show-toplevel`, which prints the linked worktree in such a session.
+  - `main_root`, which also tells whether the run works in a worktree it created. `restore.sh`
+    and the detection of agents and rules depend on that, so `main_root` stays `(none)` in a
+    run that works in the user's own linked worktree.
 
 ### Sub-agent launch contract
 
@@ -177,12 +186,14 @@ These hold across skills; a change that breaks one breaks a workflow silently.
   template has a `template_id` UUID in its frontmatter; the leader checks the returned id
   against the UUID hard-coded in its SKILL step and relaunches on a mismatch.
 - Every launch prompt, nested launches included, passes `plugin_root` (the resolved
-  `${CLAUDE_PLUGIN_ROOT}`) and `target_dir`, the work target: the worktree when the run
-  works in one, otherwise the repository root.
+  `${CLAUDE_PLUGIN_ROOT}`) and `target_dir`, the work target: the worktree the run created
+  when it works in one, otherwise the root of the working tree the session started in.
 - Every launch the SKILLs and `review-leader` issue also passes `main_root`: the main working
-  tree's root when the run works in a worktree, or the value an upper flow passed, and
-  `(none)` otherwise. Launches nested inside a template do not receive it, so a template
+  tree's root when the run works in a worktree it created, or the value an upper flow passed,
+  and `(none)` otherwise. Launches nested inside a template do not receive it, so a template
   run by such a launch must not depend on it.
+- A launch of `review-leader` also passes `scratch_root`, which the skill it runs uses in place
+  of following `scratch-root.md`.
 - Every creview and cdev entry point rejects a session started in a subdirectory of the
   repository, so `target_dir` is every sub-agent's working directory and the single base
   for relative paths and the write scope.
@@ -301,10 +312,11 @@ These hold across skills; a change that breaks one breaks a workflow silently.
     creview's `scope-analysis.md` when it may not.
   - A bundled agent that reads untrusted text gets a `tools:` list without a shell or the
     network.
-- **Byte-identical copies.** Each plugin ships its own copy of a shared script, and
-  `creview/rules/prompt.md` is a copy of `cdev/rules/prompt.md` (likewise their `src/`
+- **Byte-identical copies.** Each plugin ships its own copy of a shared script, and some rules,
+  such as `rules/scratch-root.md`, are copies across plugins as well (likewise their `src/`
   mirrors), because plugins install independently. The `same` checks of
-  `tests/scratch-guard-test.sh` list these copies across plugins. Edit one copy and replicate
+  `tests/scratch-guard-test.sh` define which files are such copies; a rule they do not compare
+  is not one, even when its text is the same in two plugins. Edit one copy and replicate
   to the others; when you add a shared copy, add its `same` check. Every other `src/` script
   is byte-identical with its active script too, but the test compares only some of them
   (not `render-review.py` or `compile-review.py`, for example): compare them after an edit.

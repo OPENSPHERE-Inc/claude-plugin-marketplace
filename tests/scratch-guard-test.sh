@@ -53,6 +53,10 @@ same creview/scripts/compile-pr-comments.py src/creview/scripts/compile-pr-comme
 same cgh/scripts/gh-review.py src/cgh/scripts/gh-review.py
 same cdev/rules/prompt.md creview/rules/prompt.md
 same src/cdev/rules/prompt.md src/creview/rules/prompt.md
+for p in creview cgh; do
+    same cdev/rules/scratch-root.md "${p}/rules/scratch-root.md"
+    same src/cdev/rules/scratch-root.md "src/${p}/rules/scratch-root.md"
+done
 for d in src/cdev creview src/creview; do
     same cdev/scripts/worktree.sh "${d}/scripts/worktree.sh"
 done
@@ -1389,6 +1393,9 @@ if [[ "$(python3 -c 'import os; print(os.name)')" == nt ]]; then
     env -u NoDefaultCurrentDirectoryInExePath python3 "${GUARD}" \
         -w "${MAIN}/.claude/tmp/sub/newfile" >/dev/null 2>&1 || rc=$?
     check "scratch-guard ignores a git.exe in the working directory" 0 "${rc}"
+    out="$(env -u NoDefaultCurrentDirectoryInExePath python3 "${GUARD}" --main-root 2>/dev/null)"
+    [[ "${out}" == "${MAIN}" ]] \
+        || { note "FAIL: --main-root with a git.exe in the working directory: '${out}'"; fail=1; }
     rm git.exe
 fi
 MSYS=winsymlinks:nativestrict ln -s ../../../outside "${MAIN}/.claude/tmp/esc" 2>/dev/null || true
@@ -1396,37 +1403,6 @@ if [[ -L "${MAIN}/.claude/tmp/esc" ]]; then
     t 1 -w "${MAIN}/.claude/tmp/esc/sub/out.txt"
     rm "${MAIN}/.claude/tmp/esc"
 fi
-refuses_linked_worktrees() {
-    local before rc=0
-    before="$(ls -A "${SANDBOX}/outside")"
-    (cd "${LINKED_WT}" && bash "${WT}" create feat/linked) >/dev/null 2>&1 || rc=$?
-    check "worktree create under a symlinked $1" 1 "${rc}"
-    (cd "${LINKED_WT}" && python3 -I -B - "${GHPR}" "$1" <<'PY') || fail=1
-import importlib.util
-import sys
-
-spec = importlib.util.spec_from_file_location("gh_pr", sys.argv[1])
-g = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(g)
-failed = False
-for name, add in (("add_checkout", lambda: g.add_checkout(1, True, lambda path, env: None)),
-                  ("branch_worktree", lambda: g.branch_worktree("HEAD"))):
-    try:
-        add()
-        print(f"FAIL: gh-pr.py {name} accepted a symlinked {sys.argv[2]}")
-        failed = True
-    except g.Error as e:
-        if "is a symlink" not in str(e):
-            print(f"FAIL: gh-pr.py {name} under a symlinked {sys.argv[2]}: {e}")
-            failed = True
-sys.exit(1 if failed else 0)
-PY
-    [[ "$(ls -A "${SANDBOX}/outside")" == "${before}" ]] \
-        || { note "FAIL: a worktree was added through a symlinked $1"; fail=1; }
-    git show-ref --verify --quiet refs/heads/feat/linked \
-        && { note "FAIL: worktree create left a branch under a symlinked $1"; fail=1; }
-    return 0
-}
 # a symlinked .claude of another working tree, which the guard reaches by absolute path
 LINKED_WT="$(cd "${SANDBOX}" && pwd -P)/linked-wt"
 if git worktree add -q --detach "${LINKED_WT}" >/dev/null 2>&1; then
@@ -1451,12 +1427,7 @@ if git worktree add -q --detach "${LINKED_WT}" >/dev/null 2>&1; then
         [[ -e "${SANDBOX}/outside/tmp/keep" ]] \
             || { note "FAIL: del-tmp deleted a file through another tree's .claude"; fail=1; }
         rm -rf "${SANDBOX}/outside/tmp"
-        refuses_linked_worktrees .claude
         rm "${LINKED_WT}/.claude"
-        mkdir "${LINKED_WT}/.claude"
-        MSYS=winsymlinks:nativestrict ln -s ../../outside "${LINKED_WT}/.claude/worktrees"
-        refuses_linked_worktrees .claude/worktrees
-        rm -r "${LINKED_WT}/.claude"
     else
         note "SKIP: another tree's symlinked .claude cases (symlink creation failed)"
     fi
@@ -1562,6 +1533,127 @@ rc=0; bash "${WT}" remove "${WT_PATH}" >/dev/null 2>&1 || rc=$?
 check "worktree remove after reuse" 0 "${rc}"
 rc=0; bash "${WT}" remove "${MAIN}" >/dev/null 2>&1 || rc=$?
 [[ "${rc}" -ne 0 ]] || { note "FAIL: worktree remove accepted the main worktree"; fail=1; }
+
+# --- the main working tree's root, from a linked worktree -------------------------
+MR="${SANDBOX}/main root"
+MR_LINKED="${SANDBOX}/linked root"
+mr_git() {
+    git -C "$1" -c user.email=test@test -c user.name=test -c commit.gpgsign=false \
+        -c protocol.file.allow=always "${@:2}"
+}
+top_of() { git -C "$1" rev-parse --show-toplevel; }
+main_root_is() { # <case> <directory> <expected root>
+    local out rc=0
+    out="$(cd "$2" && run_guard --main-root 2>/dev/null)" || rc=$?
+    [[ "${rc}" -eq 0 && -n "$3" && "${out}" == "$3" ]] \
+        || { note "FAIL: --main-root in $1 printed '${out}' (rc=${rc}, expected '$3')"; fail=1; }
+}
+# Commits: main (the main working tree's HEAD), linked (the linked worktree's HEAD).
+git init -q "${MR}" && mr_git "${MR}" commit -q --allow-empty -m main \
+    && mr_git "${MR}" worktree add -q --detach "${MR_LINKED}" >/dev/null 2>&1 \
+    && mr_git "${MR_LINKED}" commit -q --allow-empty -m linked \
+    && mkdir "${MR}/sub" "${MR_LINKED}/sub" \
+    && git clone -q --bare "${MR}" "${SANDBOX}/mr-bare.git" 2>/dev/null \
+    && mr_git "${SANDBOX}/mr-bare.git" worktree add -q --detach "${SANDBOX}/mr-bare-wt" \
+        >/dev/null 2>&1 \
+    && git init -q "${SANDBOX}/mr-super" \
+    && mr_git "${SANDBOX}/mr-super" submodule --quiet add "${MR}" lib >/dev/null 2>&1 \
+    && mr_git "${SANDBOX}/mr-super/lib" worktree add -q --detach "${SANDBOX}/mr-lib-wt" \
+        >/dev/null 2>&1 \
+    || { note "FAIL: --main-root repository setup"; fail=1; }
+MR_TOP="$(top_of "${MR}")"
+main_root_is "the main working tree" "${MR}" "${MR_TOP}"
+main_root_is "a subdirectory of the main working tree" "${MR}/sub" "${MR_TOP}"
+main_root_is "a linked worktree" "${MR_LINKED}" "${MR_TOP}"
+main_root_is "a subdirectory of a linked worktree" "${MR_LINKED}/sub" "${MR_TOP}"
+for case in "a bare repository's worktree|mr-bare-wt" "a submodule|mr-super/lib" \
+    "a submodule's linked worktree|mr-lib-wt"; do
+    dir="${SANDBOX}/${case#*|}"
+    main_root_is "${case%%|*}" "${dir}" "$(top_of "${dir}")"
+done
+for case in "outside a repository|${SANDBOX}/outside" "with an extra argument|${MR}|extra"; do
+    IFS='|' read -r name dir extra <<< "${case}"
+    rc=0
+    out="$(cd "${dir}" && run_guard --main-root ${extra:+"${extra}"} 2>/dev/null)" || rc=$?
+    check "--main-root ${name}" 1 "${rc}"
+    [[ -z "${out}" ]] || { note "FAIL: --main-root ${name} printed '${out}'"; fail=1; }
+done
+rc=0; out="$(cd "${SANDBOX}/outside" && bash "${WT}" create feat/none 2>/dev/null)" || rc=$?
+[[ "${rc}" -ne 0 && -z "${out}" ]] \
+    || { note "FAIL: worktree create outside a repository printed '${out}' (rc=${rc})"; fail=1; }
+
+rc=0; out="$(cd "${MR_LINKED}" && bash "${WT}" create feat/nested 2>/dev/null)" || rc=$?
+check "worktree create in a linked worktree" 0 "${rc}"
+MR_WT="${MR_TOP}/.claude/worktrees/feat-nested"
+[[ "${out}" == "main_root=${MR_TOP}"$'\n'"worktree_path=${MR_WT}"$'\n'"branch=feat/nested" \
+    && -d "${MR_WT}" && ! -e "${MR_LINKED}/.claude" ]] \
+    || { note "FAIL: worktree create in a linked worktree printed '${out}'"; fail=1; }
+[[ "$(git -C "${MR}" rev-parse feat/nested)" == "$(git -C "${MR_LINKED}" rev-parse HEAD)" ]] \
+    || { note "FAIL: worktree create in a linked worktree did not start at its HEAD"; fail=1; }
+rc=0; (cd "${MR_LINKED}" && bash "${WT}" remove "${MR_WT}") >/dev/null 2>&1 || rc=$?
+check "worktree remove in a linked worktree" 0 "${rc}"
+[[ ! -e "${MR_TOP}/.claude/worktrees" ]] \
+    || { note "FAIL: worktree remove in a linked worktree left files behind"; fail=1; }
+
+main_tmp_dry() { # <case> <expected-rc>: del-tmp.sh --dry on the main tree's scratch directory
+    local rc=0
+    (cd "${MR_LINKED}" && bash "${RM}" --dry "${MR_TOP}/.claude/tmp/new/x") >/dev/null 2>&1 \
+        || rc=$?
+    check "del-tmp --dry in a linked worktree, $1" "$2" "${rc}"
+}
+rm -rf "${MR}/.claude"
+main_tmp_dry "the main working tree without .claude" 0
+mkdir -p "${MR}/.claude/tmp/new"
+main_tmp_dry "the main working tree with .claude/tmp" 0
+rm -r "${MR}/.claude"
+refuses_symlinked_main() { # <symlinked path of the main working tree>
+    local before rc=0
+    before="$(ls -A "${SANDBOX}/outside")"
+    (cd "${MR_LINKED}" && bash "${WT}" create feat/linked) >/dev/null 2>&1 || rc=$?
+    check "worktree create under a symlinked $1" 1 "${rc}"
+    (cd "${MR_LINKED}" && python3 -I -B - "${GHPR}" "$1" <<'PY') || fail=1
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("gh_pr", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+failed = False
+for name, add in (("add_checkout", lambda: g.add_checkout(1, True, lambda path, env: None)),
+                  ("branch_worktree", lambda: g.branch_worktree("HEAD"))):
+    try:
+        add()
+        print(f"FAIL: gh-pr.py {name} accepted a symlinked {sys.argv[2]}")
+        failed = True
+    except g.Error as e:
+        if "is a symlink" not in str(e):
+            print(f"FAIL: gh-pr.py {name} under a symlinked {sys.argv[2]}: {e}")
+            failed = True
+sys.exit(1 if failed else 0)
+PY
+    [[ "$(ls -A "${SANDBOX}/outside")" == "${before}" ]] \
+        || { note "FAIL: a worktree was added through a symlinked $1"; fail=1; }
+    git -C "${MR}" show-ref --verify --quiet refs/heads/feat/linked \
+        && { note "FAIL: worktree create left a branch under a symlinked $1"; fail=1; }
+    return 0
+}
+MSYS=winsymlinks:nativestrict ln -s ../outside "${MR}/.claude" 2>/dev/null || true
+if [[ -L "${MR}/.claude" ]]; then
+    main_tmp_dry "the main working tree's .claude a symlink" 1
+    refuses_symlinked_main .claude
+    rm "${MR}/.claude"
+    mkdir "${MR}/.claude"
+    MSYS=winsymlinks:nativestrict ln -s ../../outside "${MR}/.claude/worktrees"
+    refuses_symlinked_main .claude/worktrees
+    rm -r "${MR}/.claude"
+    # Nothing is written under the linked worktree's own .claude, so a symlink there is no error.
+    MSYS=winsymlinks:nativestrict ln -s ../outside "${MR_LINKED}/.claude"
+    rc=0; (cd "${MR_LINKED}" && bash "${WT}" create feat/own) >/dev/null 2>&1 || rc=$?
+    check "worktree create in a linked worktree whose own .claude is a symlink" 0 "${rc}"
+    rm "${MR_LINKED}/.claude"
+else
+    note "SKIP: the main working tree's symlinked .claude cases (symlink creation failed)"
+fi
 
 # --- compile-pr-comments.py --------------------------------------------------------
 python3 -I -B - "${REPO_ROOT}/creview/scripts/compile-pr-comments.py" "${SANDBOX}" "${GHPR}" \
@@ -2102,6 +2194,43 @@ check_worktree() {
 }
 write_doc branch.md "- **Branch:** pr-src" "- **Trust:** off"
 check_worktree branch.md creview-branch- false off yes
+# A linked worktree gets the same main_root and worktree path as the main working tree.
+DOC_LINKED="${SANDBOX}/doc-linked"
+git worktree add -q --detach "${DOC_LINKED}" >/dev/null 2>&1 \
+    || { note "FAIL: git worktree add for the linked doc-checkout cases"; fail=1; }
+in_linked() { # <command...>: runs it in DOC_LINKED, which must get no .claude of its own
+    cd "${DOC_LINKED}" || { fail=1; return; }
+    "$@"
+    cd "${MAIN}" || exit 1
+    [[ ! -e "${DOC_LINKED}/.claude" ]] \
+        || { note "FAIL: '$*' in a linked worktree wrote its .claude"; fail=1; }
+}
+in_linked check_worktree branch.md creview-branch- false off yes
+# A worktree under a linked worktree's own .claude/worktrees is removed from that worktree.
+for name in creview-branch creview-pr-3; do
+    NESTED="$(git -C "${DOC_LINKED}" rev-parse --show-toplevel)/.claude/worktrees"
+    NESTED="${NESTED}/${name}-20260101-000000"
+    if [[ "${name}" == creview-pr-3 && "$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=t.k \
+        GIT_CONFIG_VALUE_0=v git config --get t.k 2>/dev/null)" != v ]]; then
+        note "SKIP: gh-pr.py remove a nested PR worktree (git does not apply GIT_CONFIG_COUNT)"
+        continue
+    fi
+    git worktree add -q --detach "${NESTED}" >/dev/null 2>&1 \
+        || { note "FAIL: git worktree add for the nested ${name} case"; fail=1; continue; }
+    rc=0; python3 "${GHPR}" remove "${NESTED}" >/dev/null 2>&1 || rc=$?
+    [[ "${rc}" -eq 1 && -d "${NESTED}" ]] \
+        || { note "FAIL: gh-pr.py remove in the main tree accepted a nested ${name}"; fail=1; }
+    rc=0; (cd "${DOC_LINKED}" && python3 "${GHPR}" remove "${NESTED}") >/dev/null 2>&1 || rc=$?
+    check "gh-pr.py remove a ${name} worktree nested under the linked worktree" 0 "${rc}"
+    [[ ! -e "${NESTED%/*}" ]] \
+        || { note "FAIL: gh-pr.py remove left the nested ${name} worktree behind"; fail=1; }
+    [[ ! -e "${NESTED}" ]] || git worktree remove --force -- "${NESTED}" >/dev/null 2>&1
+    rm -rf "${DOC_LINKED}/.claude"
+done
+out="$( (cd "${SANDBOX}/outside" && python3 "${GHPR}" remove "${NESTED}") 2>&1)"; rc=$?
+check "gh-pr.py remove outside a repository" 1 "${rc}"
+[[ "${out}" == "Error: "* && "${out}" != *Traceback* ]] \
+    || { note "FAIL: gh-pr.py remove outside a repository printed '${out}'"; fail=1; }
 # git refuses to remove a worktree whose git directory has a modules directory.
 out="$(doc_checkout "${DOCS}/branch.md" 2>&1)"; rc=$?
 wt=""
@@ -2141,6 +2270,7 @@ if [[ "$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=t.k GIT_CONFIG_VALUE_0=v \
     check_worktree pr-branch-off.md creview-pr-3- true off no
     write_doc pr-branch-on.md "${PR_LINE}" "- **Branch:** pr-src" "- **Trust:** on"
     check_worktree pr-branch-on.md creview-pr-3- true on yes
+    in_linked check_worktree pr-branch.md creview-pr-3- true off no
 else
     note "SKIP: gh-pr.py doc-checkout PR worktree cases (git does not apply GIT_CONFIG_COUNT)"
 fi

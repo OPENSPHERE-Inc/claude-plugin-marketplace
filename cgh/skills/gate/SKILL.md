@@ -1,7 +1,7 @@
 ---
 name: gate
 description: Run a merge gate on a self-reviewed GitHub pull request given by URL, judging whether it can merge as it stands with nothing broken, nothing regressed, and no untracked residue (by default, a problem only in documentation, code comments, or the pull request's title or description does not count), and on the user's instruction post PASS or BLOCK with the findings. Run it again after fixes until it passes; later runs check the earlier findings. Use when the user asks whether a pull request is ready to merge. It never approves or merges.
-allowed-tools: Skill, Agent, Read, Write, Edit, Glob, Grep, Bash(mkdir:*), Bash(git rev-parse:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*)
+allowed-tools: Skill, Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(git rev-parse:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
 # Pull Request Merge Gate
