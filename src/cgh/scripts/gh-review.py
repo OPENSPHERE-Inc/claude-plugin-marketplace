@@ -11,6 +11,9 @@ Usage:
     python3 gh-review.py merge <pr_url> <first> <second> <output>
     python3 gh-review.py draft <pr_url> <tmp_dir> <document> --kind review|gate --lang en|ja
         [--prior-doc <path>] [--blocking <path>] [--force-comment] [--since <commit>]
+    python3 gh-review.py history <pr_url> <tmp_dir>
+    python3 gh-review.py divergence <pr_url> <tmp_dir>
+    python3 gh-review.py redesign <pr_url> <tmp_dir> (--spec <path> | --undo <id>)
     python3 gh-review.py wording <pr_url> <json_path>
     python3 gh-review.py comments <pr_url> <tmp_dir>
     python3 gh-review.py raised <pr_url> <tmp_dir> [--discussion]
@@ -26,7 +29,8 @@ this clone, before it calls gh.
 
 Nothing this script reads is taken from HTML comments: it removes them, for everyone, from all it
 hands on. What a comment means, finding IDs included, is judged from its visible text by whoever
-reads the files this script writes. Text it posts goes out as written.
+reads the files this script writes. Text it posts goes out as written. The patches and the file
+copies of history are code, handed on as they are.
 
 Every .jsonl file is JSON Lines, each line one JSON object that no line break splits, in one of two
 layouts. A single-object file is one line that holds the whole object. A record file holds one
@@ -83,11 +87,12 @@ with blocking from marks or null, Info left out since creview's verification ski
 there are any, <document>: a review document creview's verification reads, with a Source:
 pr-comments bullet and a Trust bullet: on at the pull request's head or with --trust, otherwise
 off. A finding judged verified has a Verification line, so that the verification checks it
-again; one with a reason not to change it has a Won't Fix triage. A comment the judgment left out
-holds no finding. A finding keeps the earlier ID the judgment names, its comment's only earlier ID
-when it is that comment's only finding, or else takes the next free number; an ID an earlier finding
-took counts as none. A finding judged withdrawn stays open, printed in demoted, when its item is not
-backed and backed_ids does not hold its ID.
+again; one with a reason not to change it has a Won't Fix triage. redesign, a bool the judgment may
+leave out for false, says whether it reads the finding as a redesign finding. A comment the judgment
+left out holds no finding. A finding keeps the earlier ID the judgment names, its comment's only
+earlier ID when it is that comment's only finding, or else takes the next free number; an ID an
+earlier finding took counts as none. A finding judged withdrawn stays open, printed in demoted, when
+its item is not backed and backed_ids does not hold its ID.
 Stops when there are findings and the working tree holds what the pull request does not: commits
 past its head, or uncommitted changes at its head. A finding judged withdrawn rests on that judgment
 of the comments alone, with the code unchecked, so it is recorded with its reason: in prior.jsonl's
@@ -125,9 +130,10 @@ draft: reads a review document of the pull request, with or without findings, wh
 still be at the document's head and, for a gate draft, at its merge base, with --since still the
 commit since picks, and writes <tmp_dir>/draft.jsonl, a record file whose metadata line holds
 every field outside its lists, such as url, head_sha, kind, and lang. Its finding records are every
-finding, numbered after every ID finding-ids.jsonl lists as used on the pull request, with the
-categories its heading brackets, which its comment shows, whether it is selected, and where it goes
-(inline: a line of the diff; file: a file of the diff; body: anywhere else).
+finding, numbered after every ID finding-ids.jsonl lists as used on the pull request and every ID in
+<tmp_dir>/prior.jsonl, with the categories its heading brackets, which its comment shows, whether it
+is selected, and where it goes (inline: a line of the diff; file: a file of the diff; body: anywhere
+else).
 Selected by default: a Will Fix finding other than Info, unless Downgrade leaves it at Minor;
 Critical or Major with Downgrade stays a real problem. --prior-doc, which must be at the pull
 request's head too, adds prior records, the verification of earlier gate findings, each with
@@ -151,6 +157,74 @@ goes out as Comment, never Request Changes. --since, for a gate draft only, reco
 full SHA of the commit the code stage covered the changes from, which a line under the verdict
 names.
 
+history: writes what the detection of a divergence, which is findings that the fixes for earlier
+gate findings keep causing, works from, for the gate draft <tmp_dir>/draft.jsonl. A run is a gate
+review of the authenticated user outside pending and dismissed reviews, numbered from 1 in the order
+submitted, and the draft is the last run. A finding belongs to the run whose review first posted it,
+the holder <tmp_dir>/prior.jsonl gives it; the last run's are the selected ones. A later run can
+leave it open, with what that run's verification found left of it. Left out are findings of no run
+and those whose text starts with "Unsettled discussion:". Prints needed, false, with nothing
+written and null paths, when the last run neither raises a finding nor leaves one open (reason
+no_finding, with runs null when judged before any call to GitHub), there is no earlier run
+(no_earlier_run), or no finding of one (no_earlier_finding), directory, <tmp_dir>/divergence, the
+paths of the files below in it, and runs, the number of runs. It does not depend on the draft's
+since. It writes three record files:
+history.jsonl, whose metadata line holds run, the last run, and head_sha: a run record for each run,
+with commit, null when GitHub records none, submitted_at, and url; a finding record for each
+finding, oldest run first, with state, new for the last run and otherwise the state of its prior
+record in the draft, or verified with none, the note of that record, the reason and context of
+prior.jsonl, and url, the link to its comment, or null; reply records, the replies to a finding,
+each cut to 1000 characters; and check records, oldest run first, with finding, run, and text, for
+each run that left a finding open: the note in the last run, and before it what that run posted,
+its 💬 reply in the finding's thread or, for a finding outside threads, the line of its review body.
+changes.jsonl: a pair record for the commits of each run and the next, with comparable, why it is
+not (no_commit, or not_ancestor, as after a force push or a rebase), others, the names of the
+changed files with no file record, and complete, false when the changed files may not all be there,
+and a file record for each file changed between them that a finding raised or left open by the later
+run or one after it is at, or that what was left names, under any name the file had, with its patch,
+cut at a hunk or a line past 12000 characters, when truncated is true. A patch is null when GitHub
+gives none (why is no_patch) or when it no longer fits in 200000 characters in all, which the newest
+pairs take first (limit).
+head-files.jsonl: a head_file record for each file the pull request changes, those with findings
+first, with copy, the absolute path of a file of its content alone at the head, head/<n>.txt, or
+null and why: removed, binary, unreadable, or limit, past 100 files, 200000 characters, or 2000000
+in all.
+
+divergence: finds the divergences in history.jsonl, all in <tmp_dir>/divergence, from links.jsonl, a
+single object {"links": [...], "left": [...]}. links has one entry for each finding from run 2 on:
+{"id", "cause", "fix", "reverts"}, the finding of an earlier run whose fix caused it, that fix in a
+line, and whether it asks to revert or contradict that fix, or a null cause with none, and for a
+redesign finding {"id", "replaces"}, the findings of earlier runs it took the place of. left, which
+only a history with checks needs, has one entry for each check: {"id", "run", "cause", "fix"}, the
+same for the problem that run found left, or {"id", "run", "same_as"}, the finding that run raised
+or left open with the same problem, so that the problem counts once. A malformed links.jsonl is
+removed and named in the error, so that a writer run again can write it. Each entry with a cause is
+a link, to the cause as a run between them last left it open with a link, its own or that of the
+finding with the same problem, or else as it was raised. A redesign finding has no cause, and a link
+from a finding before it that shares its origin with one it replaced to one after it does not count.
+A divergence is an oscillation, a finding of the last run that reverts, or a chain, one across three
+or more runs that ends in the last run when that run has at least as many links as the run before.
+Those with one origin are one. Writes divergences.jsonl, a record file whose metadata line holds
+run, links, the number of links in the last run, and preceding_links, that of the run before, and
+whose divergence records have id (D-1, ...), kind (oscillation when it holds one, or chain),
+findings, those on the way from the origin and those with the same problem as its end, each with the
+run that raised it or, when left is true, left it open, the text it had there, same_as, or null, and
+its cause, fix, and reverts, and coverable, the IDs of those new or open. Prints path, the number of
+divergences, ids, links, and preceding_links.
+
+redesign: with --spec, a file of the single object {"covers", "location_of", "text", "approach"},
+adds to the gate draft <tmp_dir>/draft.jsonl one redesign finding in place of those covers names:
+selected findings and earlier findings still open, but no redesign finding of this draft and no
+unsettled discussion. It has the text, approach as its recommendation, the next free ID of the
+highest severity among them, blocking when any of them blocks, and the place of location_of, one of
+those selected findings. When covers holds none, location takes the place of location_of: PR or a
+path the pull request changes, with a line at the head. Its comment shows the category Redesign or
+再設計 whatever its categories say. The selected findings are no longer selected and the earlier ones
+are waived, each with covered_by, its ID. --undo takes that finding out again and puts back what it
+covers. A draft that post has begun to send is refused, and a refusal changes nothing. Prints the
+ID, severity, blocking, and covers, or undone and restored, with selected_ids and prior_ids, those
+of the draft as it now stands.
+
 wording: merges every wording-*.jsonl next to <json_path>, each a single object, into it:
 comment_lang, the language comments go out in, with, per finding, summary (the recommendation for
 people) and text (the finding rewritten for people), and, per earlier finding with a note, note
@@ -171,10 +245,10 @@ counting the headings that start a line outside code, after any indent or list m
 body keeps each heading followed by its result sentence at the start of a line, and each quote
 after its heading, and its post_body, which may be translated, keeps the commit after each
 heading. It changes nothing else in the file, removes the merged files, so that a later run cannot
-undo an edit to the file, and prints the selected findings and the earlier findings with a note
-that no wording has covered yet, and overview when a gate draft has none. A wording file it cannot
-merge is removed and named in the error, with nothing merged and the other files kept, so that a
-writer run again replaces it.
+undo an edit to the file, and prints the selected findings and the earlier findings with a note,
+other than waived ones, that no wording has covered yet, and overview when a gate draft has none.
+A wording file it cannot merge is removed and named in the error, with nothing merged and the other
+files kept, so that a writer run again replaces it.
 
 comments: writes <tmp_dir>/comments.jsonl, a record file whose metadata line holds viewer, the
 authenticated user, with the pull request's comments, with their IDs and times, in review_comment,
@@ -217,8 +291,11 @@ reply records {kind: thread|review|issue_comment|issue, target_id, finding_ids, 
 selected (default true), verified, and, from replies, commit and results, where the results of
 findings taken out of finding_ids are ignored}. For a draft,
 wording_missing holds what wording would print as missing, an empty recommendation or not.
-With none missing, a draft is refused, with nothing written, when what goes out would show other
-blocking marks than the draft's, as wording checks, under the selection and wording it holds then.
+A draft is refused, with nothing written, when a finding a redesign finding covers is selected or
+open, or that redesign finding is not selected.
+With none missing, a draft is also refused, with nothing written, when what goes out would show
+other blocking marks than the draft's, as wording checks, under the selection and wording it holds
+then.
 post_differs names what goes out in other wording than the preview's: a comment or a reply by its
 finding IDs, or its kind and target with none, and the review body as body. Findings not posted are
 listed with Critical and Major first, marked. A replies file's reply shows a heading for each of
@@ -348,6 +425,16 @@ CONTEXT_LIMIT = 1000
 QUOTE_LIMIT = 200
 OPENING_LIMIT = 300
 BATCH_CHARS = 40000
+# The most files GitHub's compare API returns.
+COMPARE_FILES = 300
+PATCH_LIMIT = 12000
+CHANGES_LIMIT = 200000
+BLOB_BATCH = 20
+HEAD_FILES_LIMIT = 100
+HEAD_FILE_CHARS = 200000
+HEAD_TOTAL_CHARS = 2000000
+# How the text of a finding that asks to settle a discussion starts.
+DISCUSSION_PREFIX = "Unsettled discussion:"
 # The lists of each record file, in line order, each with the type of its records.
 OWN_BATCH = (("comments", "comment"), ("others", "other"), ("own_outside", "own_outside"))
 POSTED_BATCH = (("items", "item"), ("thread_roots", "thread_root"), ("replies", "reply"),
@@ -359,6 +446,10 @@ COMMENTS = (("review_comments", "review_comment"), ("reviews", "review"),
 FIX_COMMITS = (("commits", "commit"),)
 DRAFT = (("findings", "finding"), ("prior", "prior"), ("waived", "waived"))
 REPLIES = (("replies", "reply"),)
+HISTORY = (("runs", "run"), ("findings", "finding"), ("replies", "reply"), ("checks", "check"))
+CHANGES = (("pairs", "pair"), ("files", "file"))
+HEAD_FILES = (("files", "head_file"),)
+DIVERGENCES = (("divergences", "divergence"),)
 # The fields of a draft or a replies file that record what was done with it, not what goes out.
 PROGRESS = ("posted", "attempted", "review_id", "previewed")
 LINE_SEPARATORS = {"\u2028": "\\u2028", "\u2029": "\\u2029", "\u0085": "\\u0085"}
@@ -439,6 +530,12 @@ query($owner: String!, $name: String!, $number: Int!) {
   }
 }
 """
+BLOBS = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) { %s }
+}
+fragment content on GitObject { ... on Blob { text isBinary isTruncated } }
+"""
 DELETE_REVIEW = """
 mutation($input: DeletePullRequestReviewInput!) {
   deletePullRequestReview(input: $input) { clientMutationId }
@@ -475,6 +572,8 @@ LABELS = {
         "not_triaged": "not triaged",
         "comment_lang": "Comments go out in",
         "withdrawn": "Judged withdrawn from comments, code not checked",
+        "redesign": "Redesign",
+        "covered_by": "covered by the redesign finding {id}",
     },
     "ja": {
         "recommendation": "推奨",
@@ -505,8 +604,11 @@ LABELS = {
         "not_triaged": "未トリアージ",
         "comment_lang": "投稿する言語",
         "withdrawn": "コメントから取り下げと判定された指摘（コードは未確認）",
+        "redesign": "再設計",
+        "covered_by": "再設計の指摘 {id} に統合",
     },
 }
+NOT_VERIFIED = {labels["not_verified"] for labels in LABELS.values()}
 BLOCKING_WORDS = {labels[name]: name == "blocking" for labels in LABELS.values()
                   for name in ("blocking", "non_blocking")}
 # The verdict heading review_body writes at the start of a gate review's body.
@@ -950,8 +1052,9 @@ def finding_block(finding, lang, with_location):
     head = f"**{severity_of(finding['id'])} {finding['id']}**"
     if "blocking" in finding:
         head += blocking_mark(finding["blocking"], labels)
-    if finding.get("categories"):
-        head += f" [{finding['categories']}]"
+    categories = labels["redesign"] if finding.get("redesign") else finding.get("categories")
+    if categories:
+        head += f" [{categories}]"
     if with_location and location != "PR":
         head += f" `{location.replace('`', '')}`"
     parts = [head, "", finding["text"]]
@@ -1124,6 +1227,11 @@ def spoken(comment, viewer):
             "text": visible_body(comment)}
 
 
+def review_key(comment):
+    """The key of the review that holds a review comment."""
+    return f"review:{comment.get('pull_request_review_id')}"
+
+
 def own_item(comment, target, key, location, replies, earlier_ids, holder):
     """A comment of the viewer, with `holder` the key of the review or comment that holds it."""
     return {"key": key, "id": None, "severity": None, "location": location,
@@ -1238,8 +1346,9 @@ def posted_items(pr, viewer, earlier):
             continue
         replies = [c for c in threads.get(root or cid, []) if c is not comment]
         item = own_item(comment, {"kind": "thread", "id": cid}, f"thread:{cid}",
-                        comment_place(comment), [spoken(c, viewer) for c in replies],
-                        earlier.get(f"thread:{root or cid}", []), f"review:{rid}")
+                        comment_place(comment),
+                        [{**spoken(c, viewer), "holder": review_key(c)} for c in replies],
+                        earlier.get(f"thread:{root or cid}", []), review_key(comment))
         in_threads[item["key"]] = [withdrawn(c, c.get("pull_request_review_id"))
                                    for c in filter(own, replies)]
         item["review_opening"] = visible_body(review_of.get(rid, {}))[:OPENING_LIMIT]
@@ -1264,6 +1373,11 @@ def posted_items(pr, viewer, earlier):
     return items, by_time(entry for entry in outside if entry["text"]), marks
 
 
+def reply_shown(reply):
+    """A reply of an item without the review that holds it."""
+    return {key: value for key, value in reply.items() if key != "holder"}
+
+
 def cmd_collect(pr_url, tmp_dir, kind):
     pr = checked_pr(pr_url)
     earlier, _ = known_ids(tmp_dir)
@@ -1281,7 +1395,7 @@ def cmd_collect(pr_url, tmp_dir, kind):
                 "items": [{k: item[k] for k in shown if k in item} for item in batch],
                 "thread_roots": [{"item": item["key"], **item["thread_root"]}
                                  for item in batch if "thread_root" in item],
-                "replies": [{"item": item["key"], **reply}
+                "replies": [{"item": item["key"], **reply_shown(reply)}
                             for item in batch for reply in item["replies"]]}
         if kind == "gate" or any(item["target"]["kind"] != "thread" for item in batch):
             data["conversation"] = outside
@@ -1315,6 +1429,8 @@ def read_judgments(directory, batches, items):
                     raise ValueError(entry["state"])
                 if any(not isinstance(entry.get(field), (str, type(None)))
                        for field in ("reason", "context", "location", "recommendation")):
+                    raise ValueError(entry)
+                if not isinstance(entry.get("redesign", False), bool):
                     raise ValueError(entry)
                 siblings = judged.setdefault(entry["key"], [])
                 fid = entry.get("id")
@@ -1362,6 +1478,7 @@ def settled_findings(items, judged, used, marks):
                 "location": entry.get("location") or item["location"],
                 "state": entry["state"], "reason": entry.get("reason"),
                 "context": entry.get("context"), "blocking": marks.get(fid),
+                "redesign": entry.get("redesign", False),
                 "recommendation": [recommended] if recommended else []})
     for finding in findings:
         finding["verified"] = finding["state"] == "verified"
@@ -1370,6 +1487,12 @@ def settled_findings(items, judged, used, marks):
         if finding["state"] not in ("declined", "verified", "withdrawn"):
             finding.pop("reason", None)
     return findings
+
+
+def next_id(severity, ids):
+    """The ID of a new finding of the severity, numbered after every one of ids."""
+    prefix = next(prefix for prefix, name in SEVERITIES.items() if name == severity)
+    return f"{prefix}-{next_numbers(ids).get(prefix, 0) + 1}"
 
 
 def next_numbers(ids):
@@ -1524,18 +1647,26 @@ def cmd_since(pr_url):
     return since_state(pr, view_pr(pr))
 
 
-def since_state(pr, view):
+def gate_reviews(pr, viewer):
+    """The viewer's gate reviews outside pending and dismissed reviews, oldest first."""
     reviews = rest_pages(pr, f"repos/{pr.repo}/pulls/{pr.number}/reviews")
-    gates = [r for r in reviews
-             if comment_author(r) == view["viewer"]
-             and r.get("state") not in ("PENDING", "DISMISSED")
-             and is_gate_review(r)
-             and COMMIT_RE.fullmatch(r.get("commit_id") or "")]
+    return by_time(r for r in reviews if comment_author(r) == viewer
+                   and r.get("state") not in ("PENDING", "DISMISSED") and is_gate_review(r))
+
+
+def known_commit(review):
+    """The commit GitHub records the review was made at, or None with no full SHA."""
+    commit = review.get("commit_id") or ""
+    return commit if COMMIT_RE.fullmatch(commit) else None
+
+
+def since_state(pr, view):
+    gates = [r for r in gate_reviews(pr, view["viewer"]) if known_commit(r)]
     head = view["headRefOid"]
     if not gates:
         return {"since": None, "commit": None, "review_url": None, "head_sha": head,
                 "fallback": "none"}
-    latest = by_time(gates)[-1]
+    latest = gates[-1]
     commit = latest["commit_id"]
     fallback = None
     if not commit_on_pr(pr, commit, head):
@@ -1664,7 +1795,9 @@ def cmd_draft(pr_url, tmp_dir, document, kind, lang, prior_doc, blocking_path=No
     prior, unchanged = prior_states(pr, prior_doc, view["headRefOid"], earlier)
     judged = (read_blocking(blocking_path, {f["id"] for f in findings}, tmp_dir)
               if blocking_path else {})
-    numbers = next_numbers([*used, *(p["id"] for p in prior)])
+    waived = earlier_waived(tmp_dir)
+    numbers = next_numbers([*used, *earlier, *(f["id"] for f in waived),
+                            *(p["id"] for p in prior)])
     files = changed_files(pr)
     entries = []
     labels = labels_for(lang)
@@ -1688,7 +1821,7 @@ def cmd_draft(pr_url, tmp_dir, document, kind, lang, prior_doc, blocking_path=No
         **({"verdict_labels": {v: v for v in VERDICTS}} if gate else {}),
         **({"force_comment": True} if force_comment else {}),
         **({"since": since} if since else {}),
-        "findings": entries, "prior": prior, "waived": earlier_waived(tmp_dir),
+        "findings": entries, "prior": prior, "waived": waived,
     })
     selected = [e for e in entries if e["selected"]]
     return {
@@ -1704,6 +1837,538 @@ def cmd_draft(pr_url, tmp_dir, document, kind, lang, prior_doc, blocking_path=No
         "by_placement": {p: sum(e["placement"] == p for e in selected)
                          for p in ("inline", "file", "body")},
     }
+
+
+def is_discussion(finding):
+    return finding["text"].startswith(DISCUSSION_PREFIX)
+
+
+def gate_draft(path):
+    draft = read_post_file(path)
+    if draft.get("kind") != "gate":
+        raise Error(f"{path} is not a gate draft")
+    return draft
+
+
+def location_path(finding):
+    """The path of the file a finding is at, or None for one outside the files."""
+    path = split_location(finding["location"] or "PR")[0]
+    return None if path == "PR" else path
+
+
+def cmd_history(pr_url, tmp_dir):
+    pr = checked_pr(pr_url)
+    draft = gate_draft(os.path.join(tmp_dir, "draft.jsonl"))
+    directory = os.path.join(tmp_dir, "divergence")
+    paths = {f"{name}_path": None for name in ("history", "changes", "head_files")}
+    not_needed = {"needed": False, "directory": directory, **paths}
+    current = [f for f in draft["findings"] if f["selected"] and not is_discussion(f)]
+    known = {fid: f for fid, f in earlier_findings(tmp_dir).items() if not is_discussion(f)}
+    left = {p["id"]: p["note"] for p in draft["prior"]
+            if p["id"] in known and p["state"] == "open" and p["checked"] and p["note"]}
+    if not current and not left:
+        return {**not_needed, "reason": "no_finding", "runs": None}
+    reviews = gate_reviews(pr, view_pr(pr, require_open=False)["viewer"])
+    run_of = {f"review:{r.get('id')}": n for n, r in enumerate(reviews, 1)}
+    earlier = [f for f in known.values() if f.get("holder") in run_of]
+    last = len(reviews) + 1
+    if not earlier:
+        return {**not_needed, "reason": "no_earlier_finding" if reviews else "no_earlier_run",
+                "runs": last}
+    if not current and not any(f["id"] in left for f in earlier):
+        return {**not_needed, "reason": "no_finding", "runs": last}
+    runs = [{"run": n, "commit": known_commit(r), "submitted_at": r.get("submitted_at"),
+             "url": r.get("html_url")} for n, r in enumerate(reviews, 1)]
+    runs.append({"run": last, "commit": draft["head_sha"], "submitted_at": None, "url": None})
+    earlier.sort(key=lambda f: run_of[f["holder"]])
+    states = {p["id"]: p for p in draft["prior"]}
+    findings = [history_finding(f, run_of[f["holder"]], pr, states.get(f["id"], {}))
+                for f in earlier]
+    findings += [history_finding(f, last, pr) for f in current]
+    replies = [{"finding": f["id"], **{k: r[k] for k in ("author", "own", "created_at")},
+                "text": r["text"][:CONTEXT_LIMIT]} for f in earlier for r in f["replies"]]
+    checks = [c for f in earlier for c in earlier_checks(f, reviews, run_of)]
+    checks += [{"finding": f["id"], "run": last, "text": left[f["id"]]}
+               for f in earlier if f["id"] in left]
+    checks.sort(key=lambda c: c["run"])
+    pairs, files = changes_between(pr, runs, findings, checks)
+    os.makedirs(directory, exist_ok=True)
+    head_files = copy_head_files(pr, findings, directory)
+    paths = {"history_path": os.path.join(directory, "history.jsonl"),
+             "changes_path": os.path.join(directory, "changes.jsonl"),
+             "head_files_path": os.path.join(directory, "head-files.jsonl")}
+    write_records(paths["history_path"], {"run": last, "head_sha": draft["head_sha"], "runs": runs,
+                                          "findings": findings, "replies": replies,
+                                          "checks": checks}, HISTORY)
+    write_records(paths["changes_path"], {"pairs": pairs, "files": files}, CHANGES)
+    write_records(paths["head_files_path"], {"files": head_files}, HEAD_FILES)
+    return {"needed": True, "reason": None, "directory": directory, **paths, "runs": last}
+
+
+def earlier_checks(finding, reviews, run_of):
+    """The check records of an earlier finding: what each later run that is a review found left of
+    it, one for each run, as that run posted it in the finding's thread or, for one outside
+    threads, in its review body.
+    """
+    first, texts = run_of[finding["holder"]], {}
+    for reply in finding["replies"]:
+        number = run_of.get(reply.get("holder"), 0)
+        if reply["own"] and number > first and shows_open(reply["text"], finding["id"]):
+            texts[number] = reply["text"][:CONTEXT_LIMIT]
+    if finding["target"]["kind"] != "thread":
+        for number, review in enumerate(reviews[first:], first + 1):
+            for line in visible_body(review).split("\n"):
+                if shows_open(line, finding["id"]):
+                    texts[number] = line[:CONTEXT_LIMIT]
+    return [{"finding": finding["id"], "run": number, "text": texts[number]}
+            for number in sorted(texts)]
+
+
+def shows_open(text, fid):
+    """Whether a text opens with the result heading of a finding that was found not resolved."""
+    heading = RESULT_LINE_RE.match(text)
+    if heading is None or not heading.group(1).startswith("💬"):
+        return False
+    result = text[heading.end():].partition(": ")[2]
+    return (FINDING_ID_RE.search(heading.group(1)).group() == fid
+            and not result.startswith(tuple(NOT_VERIFIED)))
+
+
+def history_finding(finding, run_number, pr, prior=None):
+    """The history record of a finding, with `prior`, for an earlier one, its prior record of the
+    draft, empty when the draft leaves it out as still verified.
+    """
+    entry = {"id": finding["id"], "run": run_number, "severity": finding["severity"],
+             "location": finding["location"], "text": finding["text"],
+             "recommendation": finding["recommendation"],
+             "redesign": finding.get("redesign", False), "state": "new", "note": None,
+             "reason": None, "context": None, "url": None}
+    if prior is not None:
+        entry.update(state=prior.get("state", "verified"), note=prior.get("note"),
+                     reason=finding.get("reason"), context=finding.get("context"),
+                     url=comment_url(pr.url, finding["target"]))
+    return entry
+
+
+def changes_between(pr, runs, findings, checks):
+    """The pair and file records of the changes between each run's commit and the next's, in the
+    files that findings raised or left open by a later run are at or that what is left names, under
+    any name a file had. The newest pair goes first, so that it has the room first.
+    """
+    pairs, files, wanted, texts, room = [], [], set(), [], CHANGES_LIMIT
+    compared = [(before, after, *compared_files(pr, before["commit"], after["commit"]))
+                for before, after in zip(runs, runs[1:])]
+    names = file_names(file for *_, changed in compared for file in changed)
+    for before, after, why, changed in reversed(compared):
+        left = [c for c in checks if c["run"] == after["run"]]
+        texts += [c["text"] for c in left]
+        at = {f["id"] for f in findings if f["run"] == after["run"]} | {c["finding"] for c in left}
+        for path in {location_path(f) for f in findings if f["id"] in at} - {None}:
+            wanted |= names.get(path, {path})
+        between = {"from_run": before["run"], "to_run": after["run"]}
+        shown, others = [], []
+        for file in changed:
+            called = names[file["filename"]]
+            if not called & wanted and not any(name in text for name in called for text in texts):
+                others.append(file["filename"])
+                continue
+            patch, cut, missing = cut_patch(file.get("patch"))
+            if patch is not None and len(patch) > room:
+                patch, cut, missing = None, False, "limit"
+            room -= len(patch or "")
+            shown.append({**between, "path": file["filename"],
+                          "previous_path": file.get("previous_filename"),
+                          "status": file.get("status"), "patch": patch, "truncated": cut,
+                          "why": missing})
+        pairs.insert(0, {**between, "from_commit": before["commit"],
+                         "to_commit": after["commit"], "comparable": why is None, "why": why,
+                         "complete": why is None and len(changed) < COMPARE_FILES,
+                         "others": others})
+        files = shown + files
+    return pairs, files
+
+
+def file_names(changed):
+    """The set of names each changed file had across its renames, by each of those names."""
+    names = {}
+    for file in changed:
+        joined = {file["filename"]}
+        for name in {file["filename"], file.get("previous_filename")} - {None}:
+            joined |= names.get(name, {name})
+        names.update(dict.fromkeys(joined, joined))
+    return names
+
+
+def compared_files(pr, before, after):
+    """Why two commits cannot be compared, or None, and the files changed between them."""
+    if not before or not after:
+        return "no_commit", []
+    if before == after:
+        return None, []
+    compare = comparison(pr, before, after)
+    if not contains_base(compare):
+        return "not_ancestor", []
+    return None, compare.get("files") or []
+
+
+def cut_patch(patch):
+    """The patch as shown, whether it was cut to PATCH_LIMIT, and why it is missing, or None."""
+    if patch is None:
+        return None, False, "no_patch"
+    if len(patch) <= PATCH_LIMIT:
+        return patch, False, None
+    end = patch.rfind("\n@@ ", 0, PATCH_LIMIT + len("\n@@ "))
+    if end < 0:
+        end = max(patch.rfind("\n", 0, PATCH_LIMIT + 1), 0)
+    return patch[:end], True, None
+
+
+def copy_head_files(pr, findings, directory):
+    """The head_file records of the pull request's files, those with findings first, each copied
+    under a number, since its path is text from the pull request.
+    """
+    at = {location_path(f) for f in findings}
+    listed = rest_pages(pr, f"repos/{pr.repo}/pulls/{pr.number}/files")
+    listed.sort(key=lambda f: f["filename"] not in at)
+    why = {}
+    for file in listed:
+        if file.get("status") == "removed":
+            why[file["filename"]] = "removed"
+        elif not COMMIT_RE.fullmatch(file.get("sha") or ""):
+            why[file["filename"]] = "unreadable"
+    readable = [f for f in listed if f["filename"] not in why]
+    why.update((f["filename"], "limit") for f in readable[HEAD_FILES_LIMIT:])
+    readable = readable[:HEAD_FILES_LIMIT]
+    copies, room = {}, HEAD_TOTAL_CHARS
+    folder = os.path.abspath(os.path.join(directory, "head"))
+    os.makedirs(folder, exist_ok=True)
+    for start in range(0, len(readable), BLOB_BATCH):
+        batch = readable[start:start + BLOB_BATCH]
+        for file, blob in zip(batch, read_blobs(pr, [f["sha"] for f in batch])):
+            missing = blob_problem(blob, room)
+            if missing:
+                why[file["filename"]] = missing
+                continue
+            copy = os.path.join(folder, f"{len(copies) + 1}.txt")
+            with open(copy, "w", encoding="utf-8", newline="") as f:
+                f.write(blob["text"])
+            copies[file["filename"]] = copy
+            room -= len(blob["text"])
+    return [{"path": f["filename"], "copy": copies.get(f["filename"]),
+             "why": why.get(f["filename"])} for f in listed]
+
+
+def read_blobs(pr, shas):
+    """What GitHub gives for each blob: None or an object without text for one it cannot show."""
+    asked = " ".join(f'f{n}: object(oid: "{sha}") {{ ...content }}' for n, sha in enumerate(shas))
+    answer = graphql(pr, BLOBS % asked, owner=pr.owner, name=pr.name)["repository"]
+    return [answer.get(f"f{n}") for n in range(len(shas))]
+
+
+def blob_problem(blob, room):
+    """Why a blob is not copied, with `room` the characters left for copies, or None."""
+    if blob and blob.get("isBinary"):
+        return "binary"
+    if blob and blob.get("isTruncated"):
+        return "limit"
+    if not blob or blob.get("text") is None:
+        return "unreadable"
+    return "limit" if len(blob["text"]) > min(HEAD_FILE_CHARS, room) else None
+
+
+def cmd_divergence(pr_url, tmp_dir):
+    checked_pr(pr_url)
+    directory = os.path.join(tmp_dir, "divergence")
+    history_path = os.path.join(directory, "history.jsonl")
+    try:
+        history = read_records(history_path, HISTORY)
+    except Error as e:
+        raise Error(f"run history first: {e}") from None
+    findings, checks, last = history["findings"], history["checks"], history["run"]
+    links_path = os.path.join(directory, "links.jsonl")
+    try:
+        links = read_json(links_path)
+        causes, replaced = read_links(links["links"], findings)
+        left_causes, same = read_left(links.get("left") if checks else [], findings, checks)
+    except (Error, KeyError, TypeError, ValueError) as e:
+        discard(links_path)
+        raise Error(f"missing or malformed: {described(links_path, e)}") from None
+    causes.update(left_causes)
+    parents = parents_of(findings, causes, same)
+    cut_replaced(findings, parents, same, replaced)
+    linked = Counter(number for _, number in parents)
+    divergences = divergences_of(findings, checks, causes, parents, same, last,
+                                 linked[last] >= linked[last - 1])
+    path = os.path.join(directory, "divergences.jsonl")
+    counts = {"links": linked[last], "preceding_links": linked[last - 1]}
+    write_records(path, {"run": last, **counts, "divergences": divergences}, DIVERGENCES)
+    return {"path": path, "divergences": len(divergences), "ids": [d["id"] for d in divergences],
+            **counts}
+
+
+def read_links(entries, findings):
+    """The link of each finding that has a cause, by the finding's ID and run, and the findings
+    each redesign finding replaced, by its ID.
+    """
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise Error("links is not a list of objects")
+    by_id = {f["id"]: f for f in findings}
+    expected = sorted(f["id"] for f in findings if f["run"] > 1)
+    named = [entry.get("id") for entry in entries]
+    if not all(isinstance(fid, str) for fid in named) or sorted(named) != expected:
+        raise Error(f"links names {named}, not each finding from run 2 on once: {expected}")
+    causes, replaced = {}, {}
+    for entry in entries:
+        finding = by_id[entry["id"]]
+        earlier = [f["id"] for f in findings if f["run"] < finding["run"]]
+        if finding["redesign"]:
+            replaces = entry.get("replaces")
+            if (not isinstance(replaces, list) or any(fid not in earlier for fid in replaces)
+                    or len(set(replaces)) != len(replaces)):
+                raise Error(f"{entry['id']} is a redesign finding, whose replaces lists findings "
+                            f"of earlier runs, each once: {entry!r}")
+            replaced[entry["id"]] = replaces
+            continue
+        if "cause" not in entry:
+            raise Error(f"{entry['id']} has no cause: {entry!r}")
+        if entry["cause"] is None:
+            continue
+        if entry["cause"] not in earlier:
+            raise Error(f"the cause of {entry['id']} is no finding of an earlier run: {entry!r}")
+        if (not isinstance(entry.get("fix"), str) or not entry["fix"].strip()
+                or not isinstance(entry.get("reverts"), bool)):
+            raise Error(f"{entry['id']} has a cause but no fix or no reverts: {entry!r}")
+        causes[entry["id"], finding["run"]] = {
+            key: entry[key] for key in ("cause", "fix", "reverts")}
+    return causes, replaced
+
+
+def read_left(entries, findings, checks):
+    """The link of each check whose problem a fix caused, and, for each check whose problem another
+    finding of its run has, that finding, all given as a finding's ID and a run.
+    """
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise Error(f"left is not a list of objects: {entries!r}")
+    run_of = {f["id"]: f["run"] for f in findings}
+    expected = sorted((c["finding"], c["run"]) for c in checks)
+    named = [(entry.get("id"), entry.get("run")) for entry in entries]
+    if (not all(isinstance(fid, str) and type(number) is int for fid, number in named)
+            or sorted(named) != expected):
+        raise Error(f"left names {named}, not each check once: {expected}")
+    causes, same = {}, {}
+    for (fid, number), entry in zip(named, entries):
+        if ("cause" in entry) == ("same_as" in entry):
+            raise Error(f"{fid} of run {number} needs one of cause and same_as: {entry!r}")
+        if "same_as" in entry:
+            if not isinstance(entry["same_as"], str):
+                raise Error(f"same_as is no finding ID: {entry!r}")
+            same[fid, number] = (entry["same_as"], number)
+        elif entry["cause"] is not None:
+            if run_of.get(entry["cause"], number) >= number:
+                raise Error(f"the cause of {fid} is no finding of a run before {number}: "
+                            f"{entry!r}")
+            if not isinstance(entry.get("fix"), str) or not entry["fix"].strip():
+                raise Error(f"{fid} of run {number} has a cause but no fix: {entry!r}")
+            causes[fid, number] = {"cause": entry["cause"], "fix": entry["fix"], "reverts": False}
+    for node, other in same.items():
+        if other in same or (other not in named and run_of.get(other[0]) != other[1]):
+            raise Error(f"{node[0]} of run {node[1]} is the same as {other[0]}, which is neither a "
+                        "finding that run raised nor one with a cause of its own there")
+    return causes, same
+
+
+def parents_of(findings, causes, same):
+    """What each link leads to: its cause where a run before that of the link last left it open
+    with a link, its own or that of the finding with the same problem, or else where it was raised.
+    """
+    raised = {f["id"]: (f["id"], f["run"]) for f in findings}
+    parents = {}
+    for (fid, number), link in causes.items():
+        cause = link["cause"]
+        stood = {at: same.get((cause, at), (cause, at))
+                 for held, at in [*causes, *same] if held == cause and at < number}
+        latest = max((at for at, node in stood.items() if node in causes), default=None)
+        parents[fid, number] = raised[cause] if latest is None else stood[latest]
+    return parents
+
+
+def chain_to(node, parents):
+    """The findings, each with its run, from the origin of a finding in a run to it."""
+    chain = [node]
+    while chain[-1] in parents:
+        chain.append(parents[chain[-1]])
+    return chain[::-1]
+
+
+def cut_replaced(findings, parents, same, replaced):
+    """Removes from parents the links that pass over a redesign finding, from a finding before it
+    in a chain it replaced to a finding after it, so that chains are counted anew from it.
+    """
+    run_of = {f["id"]: f["run"] for f in findings}
+    nodes = {*run_of.items(), *parents}
+    origins = {node: chain_to(node, parents)[0] for node in nodes}
+    taken = {redesign: {origins.get(same.get(node, node)) for node in {*nodes, *same}
+                        if node[0] in replaces and node[1] < run_of[redesign]}
+             for redesign, replaces in replaced.items()}
+    passing = [node for node, parent in parents.items()
+               if any(parent[1] < run_of[redesign] < node[1] and origins[node] in held
+                      for redesign, held in taken.items())]
+    for node in passing:
+        del parents[node]
+
+
+def divergences_of(findings, checks, causes, parents, same, last, not_shrinking):
+    """The oscillations and, when this run has no fewer links than the one before, the chains
+    across three or more runs, that end in the last run, one divergence for each origin.
+    """
+    by_id = {f["id"]: f for f in findings}
+    order = {f["id"]: n for n, f in enumerate(findings)}
+    texts = {(c["finding"], c["run"]): c["text"] for c in checks}
+
+    def place(node):
+        return node[1], node in texts, order[node[0]]
+
+    found = {}
+    for node in parents:
+        if node[1] != last:
+            continue
+        chain = chain_to(node, parents)
+        reverts = causes[node]["reverts"]
+        # A link leads to an earlier run, so the runs of a chain are distinct.
+        if reverts or (len(chain) >= 3 and not_shrinking):
+            held = found.setdefault(chain[0], {"nodes": set(), "reverts": False})
+            held["nodes"].update(chain, (left for left, other in same.items() if other == node))
+            held["reverts"] = held["reverts"] or reverts
+    no_link = {"cause": None, "fix": None, "reverts": False}
+    shown = ("id", "severity", "location", "state", "redesign", "url")
+    divergences = []
+    for n, origin in enumerate(sorted(found, key=place), 1):
+        members = sorted(found[origin]["nodes"], key=place)
+        ids = {fid for fid, _ in members}
+        divergences.append({
+            "id": f"D-{n}", "kind": "oscillation" if found[origin]["reverts"] else "chain",
+            "findings": [{**{key: by_id[node[0]][key] for key in shown}, "run": node[1],
+                          "text": texts.get(node, by_id[node[0]]["text"]), "left": node in texts,
+                          "same_as": same[node][0] if node in same else None,
+                          **(causes[node] if node in parents else no_link)}
+                         for node in members],
+            "coverable": [f["id"] for f in findings
+                          if f["id"] in ids and f["state"] in ("new", "open")]})
+    return divergences
+
+
+def cmd_redesign(pr_url, tmp_dir, spec_path, undo):
+    pr = checked_pr(pr_url)
+    path = os.path.join(tmp_dir, "draft.jsonl")
+    draft = gate_draft(path)
+    if draft.get("review_id"):
+        raise Error(f"the post of {path} already started, so it cannot be changed")
+    result = (add_redesign(pr, draft, tmp_dir, spec_path) if undo is None
+              else undo_redesign(draft, undo))
+    write_post_file(path, draft)
+    return {"path": path, **result,
+            "selected_ids": [f["id"] for f in draft["findings"] if f["selected"]],
+            "prior_ids": [p["id"] for p in draft["prior"]]}
+
+
+def redesign_place(pr, spec_path, spec, findings):
+    """The location and placement of a redesign finding: those of the finding of this run that
+    location_of names, or, when it covers earlier findings alone, the location the spec gives.
+    """
+    named, location = spec.get("location_of"), spec.get("location")
+    if findings:
+        if named not in findings or location is not None:
+            raise Error(f"{spec_path}: location_of must name one of the findings of this run that "
+                        f"covers holds, with no location: {named!r}")
+        return findings[named]["location"], findings[named]["placement"]
+    if named is not None or not isinstance(location, str) or not location.strip():
+        raise Error(f"{spec_path}: covers holds no finding of this run, so location must give the "
+                    f"place at the head, with no location_of: {location!r}")
+    files = changed_files(pr)
+    if location != "PR" and split_location(location)[0] not in files:
+        raise Error(f"{spec_path}: location names no file the pull request changes: {location!r}")
+    return location, placement(location, files)
+
+
+def add_redesign(pr, draft, tmp_dir, spec_path):
+    """Puts the redesign finding of the spec in the draft, in place of the findings it covers."""
+    earlier = earlier_findings(tmp_dir)
+    spec = read_json(spec_path)
+    covers, texts = spec.get("covers"), [spec.get("text"), spec.get("approach")]
+    if not all(isinstance(text, str) and text.strip() for text in texts):
+        raise Error(f"{spec_path}: text and approach must be strings that are not blank")
+    if not finding_ids_only(covers) or len(set(covers)) != len(covers):
+        raise Error(f"{spec_path}: covers must list finding IDs, each once: {covers!r}")
+    findings = {f["id"]: f for f in draft["findings"] if f["id"] in covers and f["selected"]
+                and not f.get("redesign") and not f.get("covered_by")}
+    prior = {p["id"]: p for p in draft["prior"] if p["id"] in covers and p["state"] == "open"}
+    refused = [fid for fid in covers if fid not in findings and fid not in prior]
+    if refused:
+        raise Error(f"{spec_path}: {', '.join(refused)} is neither a selected finding, outside "
+                    "redesign findings, nor an earlier finding still open")
+    discussions = [fid for fid in covers
+                   if is_discussion(findings.get(fid) or earlier.get(fid) or {"text": ""})]
+    if discussions:
+        raise Error(f"{spec_path}: {', '.join(discussions)} is an unsettled discussion, which a "
+                    "redesign cannot cover")
+    if not covers:
+        raise Error(f"{spec_path}: covers holds no finding")
+    location, placed = redesign_place(pr, spec_path, spec, findings)
+    covered = [*findings.values(), *prior.values()]
+    severity = min((r["severity"] for r in covered), key=list(SEVERITIES.values()).index)
+    fid = next_id(severity, [*known_ids(tmp_dir)[1], *earlier,
+                             *(f["id"] for f in earlier_waived(tmp_dir)),
+                             *(r["id"] for key, _ in DRAFT for r in draft[key])])
+    reason = labels_for(draft["lang"])["covered_by"].format(id=fid)
+    for record in findings.values():
+        record.update(selected=False, excluded_reason=reason, covered_by=fid)
+    for record in prior.values():
+        record.update(state="waived", covered_by=fid)
+    blocking = any(r["blocking"] for r in covered)
+    draft["findings"].append({
+        "blocking": blocking, "id": fid, "doc_id": None, "severity": severity,
+        "location": location, "categories": "", "placement": placed,
+        "selected": True, "excluded_reason": None, "text": spec["text"],
+        "recommendation": [spec["approach"]], "redesign": True, "covers": covers})
+    return {"id": fid, "severity": severity, "blocking": blocking, "covers": covers}
+
+
+def undo_redesign(draft, fid):
+    """Takes a redesign finding out of the draft and puts back the findings it covers."""
+    kept = [f for f in draft["findings"] if f["id"] != fid or not f.get("redesign")]
+    if len(kept) == len(draft["findings"]):
+        raise Error(f"the draft holds no redesign finding {fid}")
+    draft["findings"] = kept
+    restored = []
+    for key, state in (("findings", {"selected": True, "excluded_reason": None}),
+                       ("prior", {"state": "open"})):
+        for record in draft[key]:
+            if record.get("covered_by") == fid:
+                del record["covered_by"]
+                record.update(state)
+                restored.append(record["id"])
+    return {"undone": fid, "restored": restored}
+
+
+def check_covers(draft):
+    """Refuses a draft in which a finding a redesign finding covers would go out or count beside
+    it, or would go out nowhere because the redesign finding does not.
+    """
+    covered = {}
+    for record in [*draft["findings"], *draft["prior"]]:
+        if record.get("covered_by"):
+            covered.setdefault(record["covered_by"], []).append(record)
+    redesigns = {f["id"]: f for f in draft["findings"] if f.get("redesign")}
+    for fid, records in covered.items():
+        ids = ", ".join(r["id"] for r in records)
+        if fid not in redesigns:
+            raise Error(f"{ids} is marked as covered by the redesign finding {fid}, which the "
+                        "draft does not hold: run draft again")
+        stands = any(r["selected"] if "selected" in r else r["state"] != "waived" for r in records)
+        if stands or not redesigns[fid]["selected"]:
+            raise Error(f"the redesign finding {fid} and what it covers, {ids}, disagree: it must "
+                        "be selected, and they neither selected nor open. To take it back, run "
+                        f"redesign --undo {fid}")
 
 
 def document_parts(path):
@@ -1912,7 +2577,8 @@ def review_plan(draft, view):
 
 def wording_missing(draft):
     missing = [f["id"] for f in draft["findings"] if f["selected"] and not f.get("worded")]
-    missing += [p["id"] for p in draft["prior"] if p["note"] and not p.get("worded")]
+    missing += [p["id"] for p in draft["prior"]
+                if p["note"] and p["state"] != "waived" and not p.get("worded")]
     return missing + (["overview"] if draft["kind"] == "gate" and "overview" not in draft else [])
 
 
@@ -1933,21 +2599,27 @@ def result_place(record):
     return "thread" if (record["target"] or {}).get("kind") == "thread" else "body"
 
 
+def comment_url(url, target):
+    return f"{url}#{ANCHORS[target['kind']]}{target['id']}"
+
+
 def comment_link(url, target, labels):
     """A link to the comment that raised a finding, or "" with no such comment."""
     if not target:
         return ""
     text = labels["thread_link" if target["kind"] == "thread" else "comment_link"]
-    return f"[{text}]({url}#{ANCHORS[target['kind']]}{target['id']})"
+    return f"[{text}]({comment_url(url, target)})"
 
 
 def prior_line(draft, record, labels, post):
-    """The line of the review body that shows an earlier finding's state and whether it blocks,
-    with a link to the comment that raised it while it stays open, and its note when its result
-    goes out here.
+    """The line of the review body that shows an earlier finding's state, or the redesign finding
+    that covers it, and whether it blocks, with a link to the comment that raised it while it stays
+    open, and its note when its result goes out here.
     """
     icon = {"verified": "✅", "waived": "➖"}.get(record["state"], "💬")
-    state = {"verified": labels["resolved"], "waived": labels["waived"]}.get(
+    waived = (labels["covered_by"].format(id=record["covered_by"]) if record.get("covered_by")
+              else labels["waived"])
+    state = {"verified": labels["resolved"], "waived": waived}.get(
         record["state"], labels["unresolved" if record["checked"] else "not_verified"])
     link = (comment_link(draft.get("url"), record["target"], labels)
             if record["state"] == "open" else "")
@@ -2172,6 +2844,7 @@ def cmd_preview(pr_url, path):
         if data.get("review_id"):
             raise Error(f"the post of this draft already started: check {pr.url} and run the "
                         "skill again from the start")
+        check_covers(data)
         if not wording_missing(data):
             check_marks(data)
         plan = review_plan(data, view_for_draft(pr, data))
@@ -2613,16 +3286,23 @@ def base_changed_after(pr, moment):
             or any(node["createdAt"] >= moment for node in events["nodes"]))
 
 
-def commit_on_pr(pr, sha, head):
-    if sha == head:
-        return True
+def comparison(pr, base, head):
+    """GitHub's comparison of two commits, or None when it does not find them."""
     try:
-        compare = rest_get(pr, f"repos/{pr.repo}/compare/{sha}...{head}")
+        return rest_get(pr, f"repos/{pr.repo}/compare/{base}...{head}")
     except Error as e:
         if "(HTTP 404)" not in str(e):
             raise
-        return False
-    return compare.get("status") in ("ahead", "identical")
+        return None
+
+
+def contains_base(compare):
+    """Whether a comparison shows that its head contains its base."""
+    return compare is not None and compare.get("status") in ("ahead", "identical")
+
+
+def commit_on_pr(pr, sha, head):
+    return sha == head or contains_base(comparison(pr, sha, head))
 
 
 def pushed_state(pr, commits_path):
@@ -2911,6 +3591,11 @@ def parser():
     draft.add_argument("--blocking")
     draft.add_argument("--force-comment", action="store_true")
     draft.add_argument("--since")
+    command("history", "pr_url", "tmp_dir")
+    command("divergence", "pr_url", "tmp_dir")
+    redesign = command("redesign", "pr_url", "tmp_dir").add_mutually_exclusive_group(required=True)
+    redesign.add_argument("--spec")
+    redesign.add_argument("--undo")
     command("wording", "pr_url", "path")
     command("comments", "pr_url", "tmp_dir")
     raised = command("raised", "pr_url", "tmp_dir")
@@ -2942,6 +3627,12 @@ def dispatch(args):
     if args.command == "draft":
         return cmd_draft(args.pr_url, args.tmp_dir, args.document, args.kind, args.lang,
                          args.prior_doc, args.blocking, args.force_comment, args.since)
+    if args.command == "history":
+        return cmd_history(args.pr_url, args.tmp_dir)
+    if args.command == "divergence":
+        return cmd_divergence(args.pr_url, args.tmp_dir)
+    if args.command == "redesign":
+        return cmd_redesign(args.pr_url, args.tmp_dir, args.spec, args.undo)
     if args.command == "wording":
         return cmd_wording(args.pr_url, args.path)
     if args.command == "comments":

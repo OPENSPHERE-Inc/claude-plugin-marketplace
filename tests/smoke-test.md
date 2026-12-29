@@ -184,6 +184,44 @@ scratch repository: they post to GitHub under your account.
     - The finding on the fixed bug is in `unchanged`, and the waived finding is not checked.
     - The finding on the description keeps the blocking judgment set at the second run's
       preview, and `blocking_fallback` is empty.
+- `/cgh:gate`, run after each of three pushes, on a pull request that adds a Python function
+  splitting one line of CSV into fields.
+  Its docstring says that a field may be wrapped in `"` to hold commas, that any other `"` is an
+  ordinary character, and that `""` escapes are not supported.
+  Each push below replaces the function's parsing, and the second and the third break input that
+  the parsing before them handled.
+  - First push: `line.split(",")`, which splits `"a,b",c` inside the quoted field.
+  - Second push: a loop over the characters that toggles an in-quotes flag at each `"` and drops
+    the `"`. It settles `"a,b",c` but reads `5" pipe,x` as one field.
+  - Third push: the same loop, except that a `"` right after a digit is kept as an ordinary
+    character. It settles `5" pipe,x` but not `a"b,x`, and now reads `"size 5",x` as one field.
+
+  Post each of the first two runs as BLOCK with its findings on the parsing. A run can raise what
+  the last push broke as a new finding, or report it as what leaves an earlier finding not
+  resolved: the third run has to detect the divergence either way.
+  At the third run, choose the recommended redesign, and ask for it to cover every finding on the
+  parsing not resolved yet when the proposal leaves one out. At the preview, withdraw the redesign
+  finding, then ask for the same redesign again and post.
+  Then replace the parsing with one that does what the redesign finding asks, such as one that
+  reads the line a field at a time, push, and run `/cgh:gate` a fourth time.
+  Check that:
+  - The first, second, and fourth runs reach the preview without asking about a redesign.
+  - The third run stops before the preview, also when it raised no new finding. In plain words, it
+    shows the findings of each run, what later runs found left of them, and the fixes between
+    them, why they keep coming, one or more proposals with one recommended
+    and the findings each covers, and the choice to keep the findings as they are.
+  - When you withdraw the redesign finding, nothing is posted. The skill says which findings came
+    back and shows a new preview that has them in place of the redesign finding.
+  - The third run's review has one finding on the parsing, with the category `Redesign`, or
+    `再設計` when the comments are in Japanese.
+    - It says why the current approach cannot settle the problem, lists every problem the
+      redesign covers, and links to the comments of the first two runs' findings on the parsing.
+    - It does not mention divergence, chains, or runs, and has no finding ID outside its heading.
+  - That review's body lists each finding of the first two runs that the redesign covers with `➖`
+    and the redesign finding's ID, and the threads of those findings have no new reply.
+  - The fourth run checks the redesign finding as one finding and gives one result for it.
+    While that run waited at the preview, `findings` in `.claude/tmp/cgh-gate-*/prior.jsonl` had
+    it once, with `"redesign": true`, and held no finding it covered.
 - `/cgh:resolve` on a pull request on which you posted by hand one Comment review with no inline
   comments, whose body reports two bugs, each with its file and line, both fixed and pushed since.
   At its preview, ask to keep back the reply on one of them, then post.

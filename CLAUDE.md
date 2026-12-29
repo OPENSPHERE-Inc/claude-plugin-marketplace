@@ -197,8 +197,9 @@ These hold across skills; a change that breaks one breaks a workflow silently.
 - Every creview and cdev entry point rejects a session started in a subdirectory of the
   repository, so `target_dir` is every sub-agent's working directory and the single base
   for relative paths and the write scope.
-- Exceptions: cgh's `comment-writer` (Read and Write only) gets only the variables its
-  templates name, as absolute paths; a cgh launch that goes beyond that passes all three.
+- Exceptions: cgh's `comment-writer` (Read and Write only) and `divergence-investigator` (which
+  has Glob and Grep too, but works only from files a script prepared) get only the variables
+  their templates name, as absolute paths; a cgh launch that goes beyond that passes all three.
   `prompt-tester` gets an inline prompt with no
   template and no launch variables, so that it carries no context of the run.
 
@@ -329,6 +330,16 @@ These hold across skills; a change that breaks one breaks a workflow silently.
     the same definition (§ 人向けテキスト in their `src/` masters), and
     `cgh/skills/gate/templates/blocking-judge.md` restates it in a self-contained form. It
     decides what the skills treat leniently without `--strict-docs`.
+  - `creview/skills/rounds/templates/divergence-check.md` defines the chain link, the
+    non-shrinking chain, and the oscillation. For `/cgh:gate`,
+    `cgh/skills/gate/templates/divergence-links.md` restates the link and what reverts a fix,
+    the `divergence` command of `cgh/scripts/gh-review.py` computes the other two, and
+    `cgh/skills/gate/templates/divergence-investigate.md` sums them up. The gate leaves out the
+    over-specified prompt on purpose. It also counts, as a link, a finding that a fix leaves
+    open by breaking something else, since its runs do not raise such a problem again.
+  - The names of the redesign category (`Redesign` / `再設計`) in `LABELS` of
+    `cgh/scripts/gh-review.py` are restated in `cgh/skills/resolve/templates/posted-extract.md`,
+    which recognizes a posted redesign finding by them.
 - **CRLF line endings** in skill/template files are inherited from upstream. Avoid global
   reflow/`autocrlf` churn so diffs stay reviewable.
 - **Bundled rule cross-references resolve relative to the file.** `creview/rules/sub-agent.md`

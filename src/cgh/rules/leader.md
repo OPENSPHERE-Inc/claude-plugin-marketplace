@@ -30,7 +30,7 @@ GitHub を変更するのは `{{plugin_root}}/scripts/gh-review.py post` 経由�
 
 `.jsonl` ファイルは、書くときも編集するときも各行を 1 つの完全な JSON オブジェクトにし、文字列中の改行は `\n` と書く。`wording-{n}.jsonl` のように 1 つのオブジェクトを持つファイルは、その 1 行だけからなる。
 
-`draft.jsonl`、`replies.jsonl`、`comments.jsonl`、`fix-commits.jsonl` はレコードを持つ。1 行目はメタデータ行 `{"type": "meta", ...}` で、ファイルのレコード以外のフィールドを持つ。2 行目以降の各行は 1 つのレコードで、`type` がその種類を示す。このファイルは最後まで読み、Read が大きすぎると報告したら分けて読む。
+`draft.jsonl`、`replies.jsonl`、`comments.jsonl`、`fix-commits.jsonl`、`divergences.jsonl` はレコードを持つ。1 行目はメタデータ行 `{"type": "meta", ...}` で、ファイルのレコード以外のフィールドを持つ。2 行目以降の各行は 1 つのレコードで、`type` がその種類を示す。このファイルは最後まで読み、Read が大きすぎると報告したら分けて読む。
 
 ## 指摘 ID
 
