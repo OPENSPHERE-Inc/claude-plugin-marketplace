@@ -4,6 +4,7 @@
 Usage: python3 tests/gh-review-test.py
 """
 
+import contextlib
 import glob
 import importlib.util
 import json
@@ -167,6 +168,10 @@ RECORD_LISTS = {
     "draft.jsonl": (("findings", "finding"), ("prior", "prior"), ("waived", "waived")),
     "replies.jsonl": (("replies", "reply"),),
     "r.jsonl": (("replies", "reply"),),
+    "history.jsonl": (("runs", "run"), ("findings", "finding"), ("replies", "reply")),
+    "changes.jsonl": (("pairs", "pair"), ("files", "file")),
+    "head-files.jsonl": (("files", "head_file"),),
+    "divergences.jsonl": (("divergences", "divergence"),),
 }
 
 
@@ -258,6 +263,10 @@ class FakeGitHub:
         self.state_queue = []
         self.ssh_config = ""
         self.compare_status = {}
+        self.compare_files = {}
+        self.files = FILES
+        self.blobs = {}
+        self.blob_queries = []
         self.mergeable = []
         self.base_events = []
         self.more_base_events = False
@@ -325,10 +334,11 @@ class FakeGitHub:
             status = self.compare_status.get(path.rsplit("/", 1)[1].split("...")[0], "ahead")
             if isinstance(status, Exception):
                 raise status
-            return {"status": status, "merge_base_commit": {"sha": self.merge_base}}
+            return {"status": status, "merge_base_commit": {"sha": self.merge_base},
+                    "files": self.compare_files.get(path.rsplit("/", 1)[1], [])}
         query = dict(re.findall(r"[?&](\w+)=([0-9]+)", path))
         page, size = int(query.get("page", 1)), int(query.get("per_page", mod.PAGE_SIZE))
-        for tail, items in (("/files", FILES), ("/pulls/7/reviews", self.reviews),
+        for tail, items in (("/files", self.files), ("/pulls/7/reviews", self.reviews),
                             ("/pulls/7/comments", self.review_comments),
                             ("/issues/7/comments", self.issue_comments)):
             if tail in path:
@@ -338,6 +348,11 @@ class FakeGitHub:
     def graphql(self, body):
         query, variables = body["query"], body.get("variables", {})
         if "mutation" not in query:
+            if "object(oid:" in query:
+                asked = re.findall(r'(\w+): object\(oid: "([^"]*)"\)', query)
+                self.blob_queries.append(len(asked))
+                return json.dumps({"data": {"repository": {
+                    alias: self.blobs.get(oid) for alias, oid in asked}}})
             if "reviewThreads" in query:
                 return self.review_threads(query, variables.get("cursor"))
             if "timelineItems" in query:
@@ -674,6 +689,23 @@ class Draft(Base):
         by_doc = {f["doc_id"]: f["id"] for f in draft["findings"]}
         self.assertEqual(by_doc["C-1"], "C-4")
         self.assertEqual(by_doc["M-1"], "M-1")
+
+
+    def test_ids_continue_after_the_ids_only_the_prior_file_holds(self):
+        """prior numbers a finding that had no ID past the used ones, and one still verified is in
+        no prior record.
+        """
+        self.fake()
+        prior = os.path.join(self.dir, "prior.md")
+        with open(prior, "w", encoding="utf-8") as f:
+            f.write(prior_doc_text([("M-2", "✅ Verified — [as-recommended] x")]))
+        self.save({"comments": {}, "used": ["M-1"]}, "finding-ids.jsonl")
+        self.save({"findings": [{"id": "M-2", "verified": True}], "waived": [
+            {"id": "C-4", "location": "a.py:1", "text": "t", "reason": None}]}, "prior.jsonl")
+        result, draft = self.draft("gate", prior_doc=prior)
+        self.assertEqual((result["unchanged"], draft["prior"]), (["M-2"], []))
+        by_doc = {f["doc_id"]: f["id"] for f in draft["findings"]}
+        self.assertEqual((by_doc["M-1"], by_doc["M-2"], by_doc["C-1"]), ("M-3", "M-4", "C-5"))
 
 
 def failed_gh(answer):
@@ -4437,6 +4469,32 @@ class CommentsContext(Base):
         self.assertEqual(data["review_comments"][0]["body"], "d")
 
 
+class RedesignJudgment(PriorBase):
+    """The redesign field of a posted finding's judgment."""
+
+    def entry(self, **fields):
+        return {"id": "M-1", "severity": "Major", "text": "t", "state": "open", **fields}
+
+    def test_it_reaches_the_prior_file(self):
+        for fields, expected in (({}, False), ({"redesign": False}, False),
+                                 ({"redesign": True}, True)):
+            with self.subTest(fields=fields):
+                gh = self.fake()
+                self.local(gh)
+                self.posted(gh)
+                _, prior, _ = self.prior("gate", hand={"thread:5": [self.entry(**fields)]})
+                self.assertIs(prior["findings"][0]["redesign"], expected)
+
+    def test_a_value_that_is_no_bool_is_malformed(self):
+        for value in (None, 1, "true"):
+            with self.subTest(value=value):
+                gh = self.fake()
+                self.local(gh)
+                self.posted(gh)
+                with self.assertRaisesRegex(mod.Error, r"malformed.*extract-1\.jsonl"):
+                    self.prior("gate", hand={"thread:5": [self.entry(redesign=value)]})
+
+
 class CreviewContract(PriorBase):
     """The documents cgh hands to creview, and those it takes back, through creview's own code."""
 
@@ -5996,6 +6054,815 @@ class ReplyTemplate(unittest.TestCase):
             ROOT, "src", "cgh", "rules", "wording.md")))
 
 
+class DivergenceBase(Base):
+    """Runs of gate reviews with their findings, given as (ID, run, fields of the finding)."""
+
+    COMMITS = ("1" * 40, "2" * 40, "3" * 40, "4" * 40)
+
+    def setUp(self):
+        super().setUp()
+        self.gh = self.fake()
+        self.divergence_dir = os.path.join(self.dir, "divergence")
+
+    def path(self, name):
+        return os.path.join(self.divergence_dir, name)
+
+    def reviews(self, count):
+        """Gate reviews 11, 12, ... at COMMITS, one for each earlier run."""
+        self.gh.reviews = [gate_review(10 + n, self.COMMITS[n - 1],
+                                       submitted=f"2026-11-0{n}T00:00:00Z")
+                           for n in range(1, count + 1)]
+
+    @staticmethod
+    def earlier(fid, run, location="src/a.py:10", state="open", **fields):
+        """A finding of prior.jsonl that the review of the run holds."""
+        return {"id": fid, "severity": mod.severity_of(fid), "location": location,
+                "text": f"text of {fid}", "recommendation": ["Fix it."],
+                "target": {"kind": "thread", "id": 100 + run}, "holder": f"review:{10 + run}",
+                "replies": [], "state": state, "verified": state == "verified",
+                "blocking": None, "context": None, "redesign": False, **fields}
+
+    @staticmethod
+    def current(fid, location="src/a.py:10", selected=True, **fields):
+        """A finding record of the draft."""
+        return {"blocking": True, "id": fid, "doc_id": fid, "severity": mod.severity_of(fid),
+                "location": location, "categories": "Bug", "placement": "body",
+                "selected": selected, "excluded_reason": None, "text": f"text of {fid}",
+                "recommendation": ["Fix it."], **fields}
+
+    def inputs(self, earlier=(), current=(), **meta):
+        """Writes prior.jsonl and draft.jsonl, whose prior records leave out what is verified."""
+        self.save({"findings": list(earlier), "waived": []}, "prior.jsonl")
+        self.save({"url": URL, "head_sha": HEAD, "kind": "gate", "lang": "en", **meta,
+                   "findings": list(current), "waived": [],
+                   "prior": [{"id": f["id"], "severity": f["severity"], "blocking": True,
+                              "state": "open", "checked": True, "note": f"note of {f['id']}",
+                              "target": f["target"]}
+                             for f in earlier if f["state"] != "verified"]})
+
+
+class DivergenceHistory(DivergenceBase):
+    def history(self):
+        return mod.cmd_history(URL, self.dir)
+
+    def loaded(self, name):
+        return load(self.path(name))
+
+    def files(self, name="changes.jsonl"):
+        return self.loaded(name)["files"]
+
+    def assert_not_needed(self, reason, runs):
+        self.assertEqual(self.history(), {
+            "needed": False, "reason": reason, "directory": self.divergence_dir,
+            "history_path": None, "changes_path": None, "head_files_path": None, "runs": runs})
+        self.assertFalse(os.path.exists(self.divergence_dir))
+
+    def test_no_selected_finding_needs_no_detection_and_no_github(self):
+        self.reviews(1)
+        discussion = self.current("M-3", text="Unsettled discussion: which cache?")
+        for current in ((), [self.current("M-2", selected=False)], [discussion]):
+            with self.subTest(current=current):
+                self.inputs([self.earlier("M-1", 1)], current)
+                self.assert_not_needed("no_selected_finding", None)
+                self.assertEqual([c for c in self.gh.calls if c[0] == "gh"], [])
+
+    def test_no_earlier_run_needs_no_detection(self):
+        self.gh.reviews = [
+            gate_review(11, state="PENDING", submitted=None), gate_review(12, state="DISMISSED"),
+            gate_review(13, login="other"), gate_review(14, body="Findings: Major 1")]
+        self.inputs([self.earlier("M-1", 4)], [self.current("M-2")])
+        self.assert_not_needed("no_earlier_run", 1)
+
+    def test_no_earlier_finding_needs_no_detection(self):
+        self.reviews(2)
+        others = [self.earlier("M-1", 9), self.earlier("M-2", 1, holder="issue_comment:4"),
+                  self.earlier("M-3", 1, text="Unsettled discussion: which cache?")]
+        for earlier in ((), others):
+            with self.subTest(earlier=earlier):
+                self.inputs(earlier, [self.current("M-4")])
+                self.assert_not_needed("no_earlier_finding", 3)
+
+    def test_a_missing_prior_file_holds_no_earlier_finding(self):
+        self.reviews(1)
+        self.inputs((), [self.current("M-4")])
+        os.remove(os.path.join(self.dir, "prior.jsonl"))
+        self.assert_not_needed("no_earlier_finding", 2)
+
+    def test_a_review_draft_is_refused(self):
+        self.inputs((), [self.current("M-4")], kind="review")
+        with self.assertRaisesRegex(mod.Error, "gate"):
+            self.history()
+
+    def test_runs_are_the_viewers_standing_gate_reviews_in_submission_order(self):
+        self.gh.reviews = [
+            gate_review(12, self.COMMITS[1], submitted="2026-11-02T00:00:00Z",
+                        body="## マージゲート: PASS"),
+            gate_review(11, "not-a-sha", submitted="2026-11-01T00:00:00Z"),
+            gate_review(13, state="DISMISSED", submitted="2026-11-01T10:00:00Z"),
+            gate_review(14, login="other", submitted="2026-11-01T11:00:00Z"),
+            gate_review(15, state="PENDING", submitted=None),
+            gate_review(16, body="Findings: Major 1", submitted="2026-11-01T12:00:00Z")]
+        self.inputs([self.earlier("M-2", 2), self.earlier("M-1", 1)], [self.current("M-3")])
+        result = self.history()
+        self.assertEqual(result, {
+            "needed": True, "reason": None, "directory": self.divergence_dir,
+            "history_path": self.path("history.jsonl"), "changes_path": self.path("changes.jsonl"),
+            "head_files_path": self.path("head-files.jsonl"), "runs": 3})
+        history = self.loaded("history.jsonl")
+        self.assertEqual((history["run"], history["head_sha"]), (3, HEAD))
+        self.assertEqual(history["runs"], [
+            {"run": 1, "commit": None, "submitted_at": "2026-11-01T00:00:00Z",
+             "url": f"{URL}#pullrequestreview-11"},
+            {"run": 2, "commit": self.COMMITS[1], "submitted_at": "2026-11-02T00:00:00Z",
+             "url": f"{URL}#pullrequestreview-12"},
+            {"run": 3, "commit": HEAD, "submitted_at": None, "url": None}])
+        self.assertEqual([(f["id"], f["run"]) for f in history["findings"]],
+                         [("M-1", 1), ("M-2", 2), ("M-3", 3)])
+
+    def test_a_finding_carries_its_state_note_and_link(self):
+        self.reviews(1)
+        self.inputs([self.earlier("M-1", 1, context="Tracked: #5", redesign=True),
+                     self.earlier("M-2", 1, state="verified", reason="fixed",
+                                  target={"kind": "review", "id": 11}),
+                     self.earlier("M-3", 1)], [self.current("M-4", redesign=True)])
+        path = os.path.join(self.dir, "draft.jsonl")
+        draft = load(path)
+        draft["prior"][1].update(state="verified", note="")
+        self.save(draft)
+        self.history()
+        findings = {f["id"]: f for f in self.loaded("history.jsonl")["findings"]}
+        self.assertEqual(findings["M-1"], {
+            "id": "M-1", "run": 1, "severity": "Major", "location": "src/a.py:10",
+            "text": "text of M-1", "recommendation": ["Fix it."], "redesign": True,
+            "state": "open", "note": "note of M-1", "reason": None, "context": "Tracked: #5",
+            "url": f"{URL}#discussion_r101"})
+        self.assertEqual({fid: f["state"] for fid, f in findings.items()},
+                         {"M-1": "open", "M-2": "verified", "M-3": "verified", "M-4": "new"})
+        self.assertEqual((findings["M-2"]["note"], findings["M-2"]["reason"],
+                          findings["M-2"]["url"]), (None, "fixed", f"{URL}#pullrequestreview-11"))
+        self.assertEqual((findings["M-4"]["url"], findings["M-4"]["note"],
+                          findings["M-4"]["redesign"]), (None, None, True))
+
+    def test_the_replies_follow_their_findings(self):
+        self.reviews(1)
+        reply = {"author": "pal", "own": False, "created_at": "2026-11-01T01:00:00Z",
+                 "text": "x" * (mod.CONTEXT_LIMIT + 5)}
+        self.inputs([self.earlier("M-1", 1, replies=[reply])], [self.current("M-2")])
+        self.history()
+        self.assertEqual(self.loaded("history.jsonl")["replies"],
+                         [{"finding": "M-1", **reply, "text": "x" * mod.CONTEXT_LIMIT}])
+
+    def test_the_result_does_not_depend_on_since(self):
+        self.reviews(2)
+        read = []
+        for meta in ({}, {"since": self.COMMITS[1]}):
+            self.inputs([self.earlier("M-1", 1), self.earlier("M-2", 2)], [self.current("M-3")],
+                        **meta)
+            self.history()
+            read.append([read_text(self.path(name))
+                         for name in ("history.jsonl", "changes.jsonl", "head-files.jsonl")])
+        self.assertEqual(read[0], read[1])
+
+    def compare(self, start, end, *files, status="ahead"):
+        self.gh.compare_status[start] = status
+        self.gh.compare_files[f"{start}...{end}"] = [
+            {"filename": path, "status": "modified", "patch": patch, **fields}
+            for path, patch, fields in files]
+
+    def test_changes_hold_the_files_of_later_findings(self):
+        self.reviews(2)
+        one, two = self.COMMITS[:2]
+        changed = [("src/a.py", "@@ -1 +1 @@\n-x\n+y", {}), ("src/b.py", "@@ -1 +1 @@", {}),
+                   ("src/c.py", "@@ -1 +1 @@", {})]
+        self.compare(one, two, *changed)
+        self.compare(two, HEAD, *changed)
+        self.inputs([self.earlier("M-1", 1, "src/c.py:1"), self.earlier("M-2", 2, "src/b.py"),
+                     self.earlier("M-3", 2, "PR")], [self.current("M-4", "./src/a.py:3")])
+        self.history()
+        changes = self.loaded("changes.jsonl")
+        self.assertEqual(changes["pairs"], [
+            {"from_run": 1, "to_run": 2, "from_commit": one, "to_commit": two, "comparable": True,
+             "why": None, "complete": True},
+            {"from_run": 2, "to_run": 3, "from_commit": two, "to_commit": HEAD, "comparable": True,
+             "why": None, "complete": True}])
+        self.assertEqual([(f["to_run"], f["path"]) for f in changes["files"]],
+                         [(2, "src/a.py"), (2, "src/b.py"), (3, "src/a.py")])
+        self.assertEqual(changes["files"][0], {
+            "from_run": 1, "to_run": 2, "path": "src/a.py", "previous_path": None,
+            "status": "modified", "patch": "@@ -1 +1 @@\n-x\n+y", "truncated": False, "why": None})
+
+    def test_changes_follow_a_rename_back(self):
+        self.reviews(2)
+        one, two = self.COMMITS[:2]
+        self.compare(one, two, ("old.py", "@@ -1 +1 @@", {}))
+        self.compare(two, HEAD, ("new.py", "@@ -2 +2 @@", {"status": "renamed",
+                                                           "previous_filename": "old.py"}))
+        self.inputs([self.earlier("M-1", 1, "old.py:1")], [self.current("M-2", "new.py:1")])
+        self.history()
+        self.assertEqual([(f["to_run"], f["path"], f["previous_path"]) for f in self.files()],
+                         [(2, "old.py", None), (3, "new.py", "old.py")])
+
+    def test_runs_at_one_commit_have_no_change_and_no_call(self):
+        self.gh.reviews = [gate_review(11, HEAD)]
+        self.inputs([self.earlier("M-1", 1)], [self.current("M-2")])
+        self.history()
+        changes = self.loaded("changes.jsonl")
+        self.assertEqual([(p["comparable"], p["why"], p["complete"]) for p in changes["pairs"]],
+                         [(True, None, True)])
+        self.assertEqual(changes["files"], [])
+        self.assertFalse(any("/compare/" in arg for call in self.gh.calls for arg in call))
+
+    def test_a_pair_that_cannot_be_compared_says_why(self):
+        for status in ("behind", "diverged", mod.Error("gh: Not Found (HTTP 404)")):
+            with self.subTest(status=status):
+                self.reviews(1)
+                self.compare(self.COMMITS[0], HEAD, ("src/a.py", "@@ -1 +1 @@", {}), status=status)
+                self.inputs([self.earlier("M-1", 1)], [self.current("M-2")])
+                self.history()
+                pair = self.loaded("changes.jsonl")["pairs"][0]
+                self.assertEqual((pair["comparable"], pair["why"], pair["complete"]),
+                                 (False, "not_ancestor", False))
+                self.assertEqual(self.files(), [])
+
+    def test_a_run_with_no_commit_is_not_compared(self):
+        self.gh.reviews = [gate_review(11, None)]
+        self.inputs([self.earlier("M-1", 1)], [self.current("M-2")])
+        self.history()
+        self.assertEqual(self.loaded("changes.jsonl")["pairs"], [
+            {"from_run": 1, "to_run": 2, "from_commit": None, "to_commit": HEAD,
+             "comparable": False, "why": "no_commit", "complete": False}])
+
+    def test_another_compare_failure_is_an_error(self):
+        self.reviews(1)
+        self.gh.compare_status[self.COMMITS[0]] = mod.Error("rate limited")
+        self.inputs([self.earlier("M-1", 1)], [self.current("M-2")])
+        with self.assertRaisesRegex(mod.Error, "rate limited"):
+            self.history()
+
+    def test_a_comparison_at_the_file_limit_of_the_api_is_not_complete(self):
+        for count, complete in ((299, True), (300, False)):
+            with self.subTest(count=count):
+                self.reviews(1)
+                self.compare(self.COMMITS[0], HEAD,
+                             *((f"f{n}.py", "@@ -1 +1 @@", {}) for n in range(count)))
+                self.inputs([self.earlier("M-1", 1)], [self.current("M-2")])
+                self.history()
+                self.assertEqual(self.loaded("changes.jsonl")["pairs"][0]["complete"], complete)
+
+    def limited(self, limits):
+        """Runs history under other values of the module's limits, by name."""
+        with contextlib.ExitStack() as stack:
+            for name, value in limits.items():
+                stack.enter_context(mock.patch.object(mod, name, value))
+            self.history()
+
+    def patched(self, patch, **limits):
+        """The file record of a patch under the limits."""
+        self.reviews(1)
+        self.compare(self.COMMITS[0], HEAD, ("src/a.py", patch, {}))
+        self.inputs([self.earlier("M-1", 1)], [self.current("M-2")])
+        self.limited(limits)
+        return self.files()[0]
+
+    def test_a_long_patch_is_cut_at_a_hunk_or_else_at_a_line(self):
+        first, second = "@@ -1 +1 @@\n+one\n+two", "@@ -9 +9 @@\n+three"
+        patch = f"{first}\n{second}"
+        for limit, shown in ((len(patch), patch), (len(patch) - 1, first), (len(first), first),
+                             (len(first) - 1, "@@ -1 +1 @@\n+one")):
+            with self.subTest(limit=limit):
+                file = self.patched(patch, PATCH_LIMIT=limit)
+                self.assertEqual((file["patch"], file["truncated"], file["why"]),
+                                 (shown, shown != patch, None))
+
+    def test_a_file_github_gives_no_patch_for_says_so(self):
+        file = self.patched(None)
+        self.assertEqual((file["patch"], file["truncated"], file["why"]),
+                         (None, False, "no_patch"))
+
+    def test_the_newest_changes_take_the_room_first(self):
+        self.reviews(2)
+        one, two = self.COMMITS[:2]
+        patch = "@@ -1 +1 @@\n+x"
+        self.compare(one, two, ("src/a.py", patch, {}), ("src/b.py", "@@", {}))
+        self.compare(two, HEAD, ("src/a.py", patch, {}))
+        self.inputs([self.earlier("M-1", 1), self.earlier("M-2", 2, "src/b.py:1")],
+                    [self.current("M-3")])
+        with mock.patch.object(mod, "CHANGES_LIMIT", len(patch) + 2):
+            self.history()
+        self.assertEqual([(f["to_run"], f["path"], f["patch"], f["why"]) for f in self.files()],
+                         [(2, "src/a.py", None, "limit"), (2, "src/b.py", "@@", None),
+                          (3, "src/a.py", patch, None)])
+
+    def head_files(self, blobs, order=None, location="src/a.py:10", **limits):
+        """The head_file records of files given as path: (status, blob), and the copies read."""
+        self.reviews(1)
+        self.gh.files, self.gh.blobs = [], {}
+        for n, path in enumerate(order or blobs, 1):
+            status, blob = blobs[path]
+            sha = f"{n:040x}"
+            self.gh.files.append({"filename": path, "status": status, "sha": sha})
+            self.gh.blobs[sha] = blob
+        self.inputs([self.earlier("M-1", 1, location)], [self.current("M-2", location)])
+        self.limited(limits)
+        records = self.files("head-files.jsonl")
+        copies = {}
+        for record in records:
+            if record["copy"]:
+                with open(record["copy"], encoding="utf-8", newline="") as f:
+                    copies[record["path"]] = f.read()
+        return records, copies
+
+    @staticmethod
+    def blob(text, **fields):
+        return {"text": text, "isBinary": False, "isTruncated": False, **fields}
+
+    def test_the_files_at_the_head_are_copied_under_numbers(self):
+        text = "a\r\nb\u2028<!-- c -->\n"
+        records, copies = self.head_files({
+            "../x.py": ("added", self.blob("")), "src/a.py": ("modified", self.blob(text))})
+        self.assertEqual([r["path"] for r in records], ["src/a.py", "../x.py"])
+        self.assertEqual([r["copy"] for r in records],
+                         [os.path.abspath(self.path(os.path.join("head", f"{n}.txt")))
+                          for n in (1, 2)])
+        self.assertEqual(copies, {"src/a.py": text, "../x.py": ""})
+        self.assertEqual({r["why"] for r in records}, {None})
+
+    def test_a_file_with_no_copy_says_why(self):
+        records, _ = self.head_files({
+            "gone.py": ("removed", self.blob("x")),
+            "a.bin": ("added", self.blob(None, isBinary=True)),
+            "cut.py": ("added", self.blob("x", isTruncated=True)),
+            "sub": ("added", {}), "lost.py": ("added", None),
+            "notext.py": ("added", self.blob(None)),
+            "long.py": ("added", self.blob("x" * 6)), "ok.py": ("added", self.blob("x" * 5))},
+            HEAD_FILE_CHARS=5)
+        self.assertEqual({r["path"]: r["why"] for r in records}, {
+            "gone.py": "removed", "a.bin": "binary", "cut.py": "limit", "sub": "unreadable",
+            "lost.py": "unreadable", "notext.py": "unreadable", "long.py": "limit", "ok.py": None})
+        self.assertEqual([os.path.basename(r["copy"]) for r in records if r["copy"]], ["1.txt"])
+
+    def test_an_invalid_blob_sha_is_never_asked_for(self):
+        self.reviews(1)
+        self.gh.files = [{"filename": "a.py", "status": "added", "sha": '") { evil } x: object('},
+                         {"filename": "b.py", "status": "added", "sha": None}]
+        self.inputs([self.earlier("M-1", 1)], [self.current("M-2")])
+        self.history()
+        self.assertEqual([r["why"] for r in self.files("head-files.jsonl")], ["unreadable"] * 2)
+        self.assertEqual(self.gh.blob_queries, [])
+
+    def test_the_copies_stop_at_the_file_and_the_total_limit(self):
+        blobs = {f"f{n}.py": ("added", self.blob("xx")) for n in range(4)}
+        records, _ = self.head_files(blobs, location="f3.py:1", HEAD_FILES_LIMIT=3)
+        self.assertEqual([(r["path"], r["why"]) for r in records],
+                         [("f3.py", None), ("f0.py", None), ("f1.py", None), ("f2.py", "limit")])
+        blobs["f1.py"] = ("added", self.blob("x"))
+        records, _ = self.head_files(blobs, location="PR", HEAD_TOTAL_CHARS=3)
+        self.assertEqual([(r["path"], r["why"]) for r in records],
+                         [("f0.py", None), ("f1.py", None), ("f2.py", "limit"),
+                          ("f3.py", "limit")])
+
+    def test_the_blobs_are_read_in_batches(self):
+        blobs = {f"f{n}.py": ("added", self.blob(str(n))) for n in range(5)}
+        _, copies = self.head_files(blobs, BLOB_BATCH=2)
+        self.assertEqual(self.gh.blob_queries, [2, 2, 1])
+        self.assertEqual(copies, {f"f{n}.py": str(n) for n in range(5)})
+
+
+class Divergence(DivergenceBase):
+    def history(self, *findings, states=None, redesigns=()):
+        """history.jsonl with findings given as (ID, run); the last run is the current one."""
+        self.last = max(run for _, run in findings)
+        os.makedirs(self.divergence_dir, exist_ok=True)
+        dump(self.path("history.jsonl"), {
+            "run": self.last, "head_sha": HEAD, "runs": [], "replies": [],
+            "findings": [{"id": fid, "run": run, "severity": mod.severity_of(fid),
+                          "location": "a.py:1", "text": f"text of {fid}", "recommendation": [],
+                          "redesign": fid in redesigns, "note": None, "reason": None,
+                          "context": None, "url": f"{URL}#{fid}",
+                          "state": (states or {}).get(fid, "new" if run == self.last else "open")}
+                         for fid, run in findings]})
+        self.later = [fid for fid, run in findings if run > 1]
+
+    def write_links(self, links):
+        dump(self.path("links.jsonl"), {"links": links})
+
+    def detect(self, causes=None, reverts=(), replaces=None):
+        """What divergence prints and writes for `causes`, the cause of each finding by ID."""
+        causes, replaces = causes or {}, replaces or {}
+        links = []
+        for fid in self.later:
+            if fid in replaces:
+                links.append({"id": fid, "replaces": replaces[fid]})
+            elif fid in causes:
+                links.append({"id": fid, "cause": causes[fid], "fix": f"fix of {causes[fid]}",
+                              "reverts": fid in reverts})
+            else:
+                links.append({"id": fid, "cause": None})
+        self.write_links(links)
+        result = mod.cmd_divergence(URL, self.dir)
+        self.assertEqual(result["path"], self.path("divergences.jsonl"))
+        written = load(result["path"])
+        self.assertEqual((result["links"], result["preceding_links"], result["ids"]),
+                         (written["links"], written["preceding_links"],
+                          [d["id"] for d in written["divergences"]]))
+        self.assertEqual(result["divergences"], len(written["divergences"]))
+        self.assertEqual(written["run"], self.last)
+        return result, written["divergences"]
+
+    def found(self, *args, **kwargs):
+        """The kind and finding IDs of each divergence."""
+        return [(d["kind"], [f["id"] for f in d["findings"]])
+                for d in self.detect(*args, **kwargs)[1]]
+
+    def test_a_chain_across_two_runs_is_no_divergence(self):
+        self.history(("M-1", 1), ("M-2", 2))
+        result, _ = self.detect({"M-2": "M-1"})
+        self.assertEqual((result["divergences"], result["links"], result["preceding_links"]),
+                         (0, 1, 0))
+        self.assertEqual(line_types(result["path"]), ["meta"])
+
+    def test_a_chain_across_three_runs_is_a_divergence(self):
+        self.history(("M-1", 1), ("M-9", 1), ("M-2", 2), ("M-3", 3), ("M-4", 3))
+        self.assertEqual(self.found({"M-2": "M-1", "M-3": "M-2"}),
+                         [("chain", ["M-1", "M-2", "M-3"])])
+
+    def test_the_runs_of_a_chain_need_not_be_consecutive(self):
+        self.history(("M-1", 1), ("M-2", 3), ("M-3", 5), ("M-4", 4))
+        self.assertEqual(self.found({"M-2": "M-1", "M-3": "M-2"}),
+                         [("chain", ["M-1", "M-2", "M-3"])])
+
+    def test_a_chain_that_does_not_end_in_this_run_is_no_divergence(self):
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 3), ("M-4", 4))
+        self.assertEqual(self.found({"M-2": "M-1", "M-3": "M-2"}), [])
+
+    def test_a_shrinking_number_of_links_is_no_divergence(self):
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 2), ("M-4", 3), ("M-5", 3))
+        fewer = {"M-2": "M-1", "M-3": "M-1", "M-4": "M-2"}
+        self.assertEqual(self.found(fewer), [])
+        self.assertEqual(self.found({**fewer, "M-5": "M-1"}), [("chain", ["M-1", "M-2", "M-4"])])
+
+    def test_a_reverting_finding_is_an_oscillation_whatever_the_links(self):
+        self.history(("M-1", 1), ("M-2", 2))
+        self.assertEqual(self.found({"M-2": "M-1"}, reverts=("M-2",)),
+                         [("oscillation", ["M-1", "M-2"])])
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 2), ("M-4", 3))
+        self.assertEqual(self.found({"M-2": "M-1", "M-3": "M-1", "M-4": "M-2"}, reverts=("M-4",)),
+                         [("oscillation", ["M-1", "M-2", "M-4"])])
+
+    def test_only_a_finding_of_this_run_makes_an_oscillation(self):
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 3))
+        self.assertEqual(self.found({"M-2": "M-1"}, reverts=("M-2",)), [])
+
+    def test_divergences_with_one_origin_are_merged(self):
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 2), ("M-4", 3), ("M-5", 3), ("M-6", 3))
+        causes = {"M-2": "M-1", "M-3": "M-1", "M-4": "M-2", "M-5": "M-3", "M-6": "M-1"}
+        self.assertEqual(self.found(causes),
+                         [("chain", ["M-1", "M-2", "M-3", "M-4", "M-5"])])
+        self.assertEqual(self.found(causes, reverts=("M-6",)),
+                         [("oscillation", ["M-1", "M-2", "M-3", "M-4", "M-5", "M-6"])])
+
+    def test_divergences_with_other_origins_stay_apart_in_the_order_of_their_origins(self):
+        self.history(("M-1", 1), ("M-2", 1), ("M-3", 2), ("M-4", 2), ("M-5", 3), ("M-6", 3))
+        result, divergences = self.detect(
+            {"M-3": "M-2", "M-4": "M-1", "M-5": "M-3", "M-6": "M-4"})
+        self.assertEqual([(d["id"], [f["id"] for f in d["findings"]]) for d in divergences],
+                         [("D-1", ["M-1", "M-4", "M-6"]), ("D-2", ["M-2", "M-3", "M-5"])])
+        self.assertEqual(result["ids"], ["D-1", "D-2"])
+
+    def test_a_divergence_holds_its_findings_and_what_can_be_covered(self):
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 3), states={"M-1": "verified"})
+        _, (divergence,) = self.detect({"M-2": "M-1", "M-3": "M-2"})
+        self.assertEqual(divergence["coverable"], ["M-2", "M-3"])
+        first, second, _ = divergence["findings"]
+        self.assertEqual(first, {
+            "id": "M-1", "run": 1, "severity": "Major", "location": "a.py:1",
+            "text": "text of M-1", "state": "verified", "redesign": False, "url": f"{URL}#M-1",
+            "cause": None, "fix": None, "reverts": False})
+        self.assertEqual((second["cause"], second["fix"], second["reverts"]),
+                         ("M-1", "fix of M-1", False))
+
+    def test_a_chain_counts_anew_from_a_redesign_finding(self):
+        """The findings a redesign replaced link to nothing after it."""
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 3), ("M-4", 4), redesigns=("M-3",))
+        causes = {"M-2": "M-1", "M-4": "M-2"}
+        self.assertEqual(self.found(causes, reverts=("M-4",), replaces={"M-3": ["M-2"]}), [])
+        # Without what it replaced, nothing is known to be counted anew.
+        self.assertEqual(self.found(causes, replaces={"M-3": []}),
+                         [("chain", ["M-1", "M-2", "M-4"])])
+
+    def test_a_redesign_finding_ends_every_chain_it_replaced(self):
+        self.history(("M-1", 1), ("M-2", 1), ("M-3", 2), ("M-4", 2), ("M-5", 3), ("M-6", 4),
+                     ("M-7", 4), redesigns=("M-5",))
+        causes = {"M-3": "M-1", "M-4": "M-2", "M-6": "M-3", "M-7": "M-4"}
+        self.assertEqual(self.found(causes, replaces={"M-5": ["M-3", "M-4"]}), [])
+        self.assertEqual(self.found(causes, replaces={"M-5": ["M-1"]}),
+                         [("chain", ["M-2", "M-4", "M-7"])])
+
+    def test_a_finding_posted_with_a_redesign_finding_keeps_its_chain(self):
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 3), ("M-4", 3), ("M-5", 4),
+                     redesigns=("M-3",))
+        self.assertEqual(self.found({"M-2": "M-1", "M-4": "M-2", "M-5": "M-4"},
+                                    replaces={"M-3": ["M-2"]}),
+                         [("chain", ["M-1", "M-2", "M-4", "M-5"])])
+
+    def test_a_new_chain_from_a_redesign_finding_is_detected(self):
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 3), ("M-4", 4), redesigns=("M-2",))
+        self.assertEqual(self.found({"M-3": "M-2", "M-4": "M-3"}, replaces={"M-2": ["M-1"]}),
+                         [("chain", ["M-2", "M-3", "M-4"])])
+
+    def test_malformed_links_are_removed_and_named(self):
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 2), ("M-4", 3), redesigns=("M-3",))
+        two = {"id": "M-2", "cause": "M-1", "fix": "f", "reverts": False}
+        three = {"id": "M-3", "replaces": ["M-1"]}
+        four = {"id": "M-4", "cause": None}
+        self.write_links([two, three, four])
+        mod.cmd_divergence(URL, self.dir)
+        for name, links in {
+            "not a list": {}, "not an object": [two, three, "M-4"],
+            "one missing": [two, three], "one twice": [two, three, four, four],
+            "a first-run finding": [two, three, four, {"id": "M-1", "cause": None}],
+            "an unknown finding": [two, three, four, {"id": "M-9", "cause": None}],
+            "an ID of no string": [two, three, {"id": ["M-4"], "cause": None}],
+            "no cause": [two, three, {"id": "M-4"}],
+            "an unknown cause": [two, three, {**two, "id": "M-4", "cause": "M-9"}],
+            "a cause of the same run": [{**two, "cause": "M-3"}, three, four],
+            "a cause of no string": [{**two, "cause": ["M-1"]}, three, four],
+            "a blank fix": [{**two, "fix": " "}, three, four],
+            "no fix": [{"id": "M-2", "cause": "M-1", "reverts": False}, three, four],
+            "reverts of no bool": [{**two, "reverts": 0}, three, four],
+            "no replaces": [two, {"id": "M-3", "cause": "M-1", "fix": "f", "reverts": False}, four],
+            "replaces twice": [two, {"id": "M-3", "replaces": ["M-1", "M-1"]}, four],
+            "replaces of the same run": [two, {"id": "M-3", "replaces": ["M-2"]}, four],
+            "replaces of no list": [two, {"id": "M-3", "replaces": "M-1"}, four],
+            "replaces of no string": [two, {"id": "M-3", "replaces": [["M-1"]]}, four],
+        }.items():
+            with self.subTest(name):
+                self.write_links(links)
+                with self.assertRaisesRegex(mod.Error, r"missing or malformed: .*links\.jsonl \("):
+                    mod.cmd_divergence(URL, self.dir)
+                self.assertFalse(os.path.exists(self.path("links.jsonl")))
+        with self.assertRaisesRegex(mod.Error, r"missing or malformed: .*links\.jsonl \("):
+            mod.cmd_divergence(URL, self.dir)
+
+    def test_fields_that_do_not_apply_are_ignored(self):
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 2), ("M-4", 3), redesigns=("M-3",))
+        self.write_links([{"id": "M-2", "cause": None, "fix": 3, "reverts": "x"},
+                          {"id": "M-3", "replaces": [], "cause": "M-9", "fix": 1, "reverts": 2},
+                          {"id": "M-4", "cause": None, "replaces": "x"}])
+        self.assertEqual(mod.cmd_divergence(URL, self.dir)["divergences"], 0)
+
+    def test_without_a_history_the_error_says_to_run_it(self):
+        with self.assertRaisesRegex(mod.Error, "run history first"):
+            mod.cmd_divergence(URL, self.dir)
+
+
+class Redesign(Base):
+    TEXT = "The current approach cannot settle it."
+
+    def setUp(self):
+        super().setUp()
+        self.gh = self.fake()
+        self.gh.threads = [(False, 70), (False, 80), (False, 90)]
+        self.draft_path = os.path.join(self.dir, "draft.jsonl")
+        prior = os.path.join(self.dir, "prior.md")
+        with open(prior, "w", encoding="utf-8") as f:
+            f.write(prior_doc_text([("M-7", "💬 Feedback — still broken"),
+                                    ("M-8", "✅ Verified — [differs] done otherwise"),
+                                    ("M-9", "💬 Feedback — open")]))
+        self.save({"findings": [
+            {"id": fid, "blocking": blocking, "text": text,
+             "target": {"kind": "thread", "id": cid}}
+            for fid, blocking, text, cid in (("M-7", True, "earlier", 70), ("M-8", True, "x", 80),
+                                             ("M-9", False, "Unsettled discussion: x", 90))],
+            "waived": []}, "prior.jsonl")
+        with open(os.path.join(self.dir, "blocking.jsonl"), "w", encoding="utf-8") as f:
+            json.dump({"findings": [{"id": "M-1", "blocking": False},
+                                    {"id": "mi-1", "blocking": False}]}, f)
+        self.draft("gate", "ja", prior, os.path.join(self.dir, "blocking.jsonl"))
+        self.before = load(self.draft_path)
+
+    def spec(self, covers=("M-10", "M-7"), location_of="M-10", text=TEXT, approach="Drop it.",
+             **fields):
+        return self.save({"covers": list(covers), "location_of": location_of, "text": text,
+                          "approach": approach, **fields}, "redesign-D-1.jsonl")
+
+    def redesign(self, *args, **kwargs):
+        return mod.cmd_redesign(URL, self.dir, self.spec(*args, **kwargs), None)
+
+    def undo(self, fid):
+        return mod.cmd_redesign(URL, self.dir, None, fid)
+
+    def loaded(self):
+        draft = load(self.draft_path)
+        return draft, {r["id"]: r for r in [*draft["findings"], *draft["prior"]]}
+
+    def worded(self, **fields):
+        """Marks every record worded, as wording does, and returns the draft's path."""
+        draft, by_id = self.loaded()
+        for record in by_id.values():
+            record["worded"] = True
+        draft.update(fields)
+        return self.save(draft)
+
+    def test_the_draft_these_tests_start_from(self):
+        self.assertEqual([(f["id"], f["selected"], f["blocking"]) for f in self.before["findings"]],
+                         [("C-1", True, True), ("M-10", True, False), ("M-11", False, True),
+                          ("mi-1", True, False), ("mi-2", True, True), ("I-1", False, True)])
+        self.assertEqual([(p["id"], p["state"]) for p in self.before["prior"]],
+                         [("M-7", "open"), ("M-8", "verified"), ("M-9", "open")])
+
+    def test_a_redesign_finding_takes_the_place_of_what_it_covers(self):
+        result = self.redesign()
+        self.assertEqual(result, {
+            "path": self.draft_path, "id": "M-12", "severity": "Major", "blocking": True,
+            "covers": ["M-10", "M-7"], "selected_ids": ["C-1", "mi-1", "mi-2", "M-12"],
+            "prior_ids": ["M-7", "M-8", "M-9"]})
+        draft, by_id = self.loaded()
+        covered = by_id["M-10"]
+        self.assertEqual((covered["selected"], covered["excluded_reason"], covered["covered_by"]),
+                         (False, "再設計の指摘 M-12 に統合", "M-12"))
+        self.assertEqual((by_id["M-7"]["state"], by_id["M-7"]["covered_by"]), ("waived", "M-12"))
+        self.assertEqual(draft["findings"][-1], {
+            "blocking": True, "id": "M-12", "doc_id": None, "severity": "Major",
+            "location": "src/a.py:99", "categories": "", "placement": "file", "selected": True,
+            "excluded_reason": None, "text": self.TEXT, "recommendation": ["Drop it."],
+            "redesign": True, "covers": ["M-10", "M-7"]})
+        untouched = ("C-1", "M-11", "mi-1", "mi-2", "I-1", "M-8", "M-9")
+        was = {r["id"]: r for r in [*self.before["findings"], *self.before["prior"]]}
+        self.assertEqual([by_id[fid] for fid in untouched], [was[fid] for fid in untouched])
+
+    def test_the_severity_the_blocking_and_the_place_come_from_the_covered(self):
+        for covers, location_of, expected in (
+                (["mi-1", "C-1"], "mi-1", ("C-2", "Critical", True, "src/b.py:2", "inline")),
+                (["mi-1"], "mi-1", ("mi-3", "Minor", False, "src/b.py:2", "inline")),
+                (["mi-1", "M-10"], "mi-1", ("M-12", "Major", False, "src/b.py:2", "inline")),
+                (["mi-1", "M-7"], "mi-1", ("M-12", "Major", True, "src/b.py:2", "inline"))):
+            with self.subTest(covers=covers):
+                self.save(self.before)
+                result = self.redesign(covers, location_of)
+                record = self.loaded()[1][result["id"]]
+                self.assertEqual((result["id"], result["severity"], result["blocking"],
+                                  record["location"], record["placement"]), expected)
+
+    def test_the_id_follows_every_id_in_use(self):
+        self.save({"comments": {}, "used": ["M-20", "mi-5"]}, "finding-ids.jsonl")
+        self.assertEqual(self.redesign()["id"], "M-21")
+        self.save(self.before)
+        prior = load(os.path.join(self.dir, "prior.jsonl"))
+        prior["waived"] = [{"id": "M-30", "location": "a", "text": "t", "reason": None}]
+        self.save(prior, "prior.jsonl")
+        self.assertEqual(self.redesign()["id"], "M-31")
+
+    def test_a_refused_spec_leaves_the_draft_and_itself(self):
+        before = read_text(self.draft_path)
+        for name, spec in {
+            "no covers": {"covers": ()}, "only an earlier finding": {"covers": ("M-7",)},
+            "twice": {"covers": ("M-10", "M-10")}, "unknown": {"covers": ("M-10", "M-99")},
+            "not selected": {"covers": ("M-10", "M-11")},
+            "verified": {"covers": ("M-10", "M-8")},
+            "a discussion": {"covers": ("M-10", "M-9")},
+            "no string": {"covers": ("M-10", ["M-7"])},
+            "a place not covered": {"location_of": "C-1"},
+            "the place of an earlier finding": {"location_of": "M-7"},
+            "a blank text": {"text": " \n"}, "a text of no string": {"text": 1},
+            "a blank approach": {"approach": ""}, "no approach": {"approach": None},
+        }.items():
+            with self.subTest(name):
+                path = self.spec(**spec)
+                with self.assertRaises(mod.Error):
+                    mod.cmd_redesign(URL, self.dir, path, None)
+                self.assertEqual(read_text(self.draft_path), before)
+                self.assertTrue(os.path.exists(path))
+        path = self.save({"covers": "M-10"}, "redesign-D-1.jsonl")
+        with self.assertRaises(mod.Error):
+            mod.cmd_redesign(URL, self.dir, path, None)
+        self.assertEqual(read_text(self.draft_path), before)
+
+    def test_a_discussion_of_this_run_is_refused(self):
+        self.before["findings"][0]["text"] = "Unsettled discussion: which cache?"
+        self.save(self.before)
+        with self.assertRaisesRegex(mod.Error, "C-1"):
+            self.redesign(["C-1", "M-10"])
+
+    def test_what_a_redesign_finding_covers_cannot_be_covered_again(self):
+        self.redesign()
+        for covers in (["M-10"], ["C-1", "M-7"], ["M-12"], ["C-1", "M-12"]):
+            with self.subTest(covers=covers), self.assertRaises(mod.Error):
+                self.redesign(covers, covers[0])
+
+    def test_two_redesign_findings_stand_side_by_side(self):
+        self.redesign()
+        result = self.redesign(["C-1", "mi-1"], "C-1")
+        self.assertEqual((result["id"], result["selected_ids"]), ("C-2", ["mi-2", "M-12", "C-2"]))
+        self.assertEqual(self.undo("M-12")["selected_ids"], ["M-10", "mi-2", "C-2"])
+
+    def test_undo_puts_the_draft_back(self):
+        self.redesign()
+        result = self.undo("M-12")
+        self.assertEqual(result, {
+            "path": self.draft_path, "undone": "M-12", "restored": ["M-10", "M-7"],
+            "selected_ids": ["C-1", "M-10", "mi-1", "mi-2"], "prior_ids": ["M-7", "M-8", "M-9"]})
+        self.assertEqual(self.loaded()[0], self.before)
+
+    def test_undo_of_another_finding_is_refused(self):
+        self.redesign()
+        before = read_text(self.draft_path)
+        for fid in ("M-10", "M-7", "M-99"):
+            with self.subTest(fid), self.assertRaisesRegex(mod.Error, fid):
+                self.undo(fid)
+        self.assertEqual(read_text(self.draft_path), before)
+
+    def test_a_posted_or_a_review_draft_is_refused(self):
+        for change in ({"review_id": "R_1"}, {"kind": "review"}):
+            with self.subTest(change=change):
+                self.save({**self.before, **change})
+                before = read_text(self.draft_path)
+                with self.assertRaises(mod.Error):
+                    self.redesign()
+                with self.assertRaises(mod.Error):
+                    self.undo("M-12")
+                self.assertEqual(read_text(self.draft_path), before)
+
+    def test_only_the_redesign_finding_counts_and_goes_out(self):
+        for f in self.before["findings"]:
+            f["selected"] = f["id"] == "M-10"
+        self.before["prior"][2]["blocking"] = False
+        self.save(self.before)
+        self.redesign()
+        path = self.worded(comment_lang="en", post_overview="Overview.")
+        result, text = self.preview(path)
+        self.assertEqual((result["verdict"], result["selected"], result["wording_missing"]),
+                         ("BLOCK", 1, []))
+        self.assertIn("**Major M-12** · ブロッキング [再設計]", text)
+        self.assertIn("- ➖ **M-7** · ブロッキング: レビュアー判断により取り下げ\n", text)
+        self.assertIn("- ⚠️ **M-10** `src/a.py:99`: 再設計の指摘 M-12 に統合\n", text)
+        self.assertNotIn("discussion_r70", text)
+        posted = read_text(result["post_preview_path"])
+        self.assertIn("**Major M-12** · blocking [Redesign]", posted)
+        self.assertNotIn("M-10", posted)
+        mod.cmd_post(URL, path, None)
+        bodies = [t["body"] for t in self.gh.named("addPullRequestReviewThread")]
+        self.assertEqual(len(bodies), 1)
+        self.assertTrue(bodies[0].startswith("**Major M-12** · blocking [Redesign] `src/a.py:99`"))
+        self.assertIn("- ➖ **M-7** · blocking: waived by the reviewer",
+                      self.gh.named("submitPullRequestReview")[0]["body"])
+
+    def test_the_verdict_no_longer_counts_what_is_covered(self):
+        self.before["prior"][0]["blocking"] = False
+        for f in self.before["findings"]:
+            f.update(selected=f["id"] == "M-10")
+        self.save(self.before)
+        self.assertEqual(self.preview(self.worded())[0]["verdict"], "PASS")
+        self.redesign()
+        self.assertEqual(self.preview(self.worded())[0]["verdict"], "PASS")
+        draft, by_id = self.loaded()
+        by_id["M-10"]["blocking"] = by_id["M-7"]["blocking"] = True
+        self.assertEqual(self.preview(self.save(draft))[0]["verdict"], "PASS")
+
+    def test_a_rewritten_category_does_not_replace_the_label(self):
+        self.redesign()
+        draft, by_id = self.loaded()
+        by_id["M-12"].update(categories="Bug", post_categories="Bug")
+        self.assertIn("[Redesign]", mod.finding_block(mod.comment_view(by_id["M-12"], True), "en",
+                                                      False).split("\n")[0])
+
+    def test_a_redesign_finding_needs_wording_and_a_waived_note_none(self):
+        self.redesign()
+        self.assertEqual(mod.wording_missing(self.loaded()[0]), ["M-12"])
+        _, by_id = self.loaded()
+        by_id["M-7"].pop("worded")
+        self.assertNotIn("M-7", mod.wording_missing(
+            {"kind": "gate", "overview": "", "findings": [], "prior": [by_id["M-7"]]}))
+
+    def test_preview_refuses_a_selection_that_disagrees_with_a_redesign(self):
+        self.redesign()
+        self.worded()
+        for name, fid, change in (("the redesign alone taken out", "M-12", {"selected": False}),
+                                  ("a covered finding put back", "M-10", {"selected": True}),
+                                  ("an earlier finding put back", "M-7", {"state": "open"})):
+            with self.subTest(name):
+                draft, by_id = self.loaded()
+                was = dict(by_id[fid])
+                by_id[fid].update(change)
+                before = read_text(self.save(draft))
+                with self.assertRaisesRegex(mod.Error, r"M-12.*M-10.*redesign --undo M-12"):
+                    mod.cmd_preview(URL, self.draft_path)
+                self.assertEqual(read_text(self.draft_path), before)
+                self.assertFalse(os.path.exists(os.path.join(self.dir, "draft-preview.md")))
+                by_id[fid].clear()
+                by_id[fid].update(was)
+                self.save(draft)
+        self.preview(self.draft_path)
+
+    def test_preview_refuses_a_draft_that_lost_its_redesign_finding(self):
+        self.redesign()
+        self.worded()
+        draft, _ = self.loaded()
+        draft["findings"].pop()
+        with self.assertRaisesRegex(mod.Error, r"M-10, M-7.*M-12"):
+            mod.cmd_preview(URL, self.save(draft))
+
+
 class Layout(PriorBase):
     """What the script writes is JSON Lines in its file's layout, and what it reads must be."""
 
@@ -6217,6 +7084,48 @@ class Layout(PriorBase):
         self.assertEqual(result["verdict"], "PASS")
         self.assertEqual(line_types(path), ["meta"])
 
+    def test_the_files_of_a_divergence(self):
+        gh = self.fake()
+        self.local(gh)
+        gh.reviews = [gate_review(n, str(n) * 40, submitted=f"2026-11-0{n}T00:00:00Z")
+                      for n in (1, 2)]
+        for n in (1, 2):
+            gh.review_comments.append({
+                "id": 50 + n, "user": {"login": "me"}, "pull_request_review_id": n,
+                "path": "src/a.py", "line": 10, "in_reply_to_id": None,
+                "body": f"**Major M-{n}**\n\nProblem {n}.",
+                "created_at": f"2026-11-0{n}T00:00:00Z"})
+            self.add_ids(f"thread:{50 + n}", f"M-{n}")
+            gh.compare_files[f"{str(n) * 40}...{'2' * 40 if n == 1 else HEAD}"] = [
+                {"filename": "src/a.py", "status": "modified", "patch": f"@@ -1 +1 @@{SEPARATORS}"}]
+        gh.files = [{**FILES[0], "sha": "f" * 40}]
+        gh.blobs["f" * 40] = {"text": "x\n", "isBinary": False, "isTruncated": False}
+        self.prior("gate")
+        doc = os.path.join(self.dir, "verified.md")
+        with open(doc, "w", encoding="utf-8") as f:
+            f.write(prior_doc_text([("M-1", "✅ Verified — [as-recommended] x"),
+                                    ("M-2", "💬 Feedback — still broken")]))
+        mod.cmd_draft(URL, self.dir, self.doc, "gate", "en", doc)
+        result = mod.cmd_history(URL, self.dir)
+        self.assertEqual((result["needed"], result["runs"]), (True, 3))
+        history = load(result["history_path"])
+        self.assertEqual([(f["id"], f["run"], f["state"]) for f in history["findings"]],
+                         [("M-1", 1, "verified"), ("M-2", 2, "open"), ("C-1", 3, "new"),
+                          ("M-3", 3, "new"), ("mi-1", 3, "new"), ("mi-2", 3, "new")])
+        self.save({"links": [{"id": "M-2", "cause": "M-1", "fix": "f", "reverts": False},
+                             {"id": "C-1", "cause": "M-2", "fix": "g", "reverts": False},
+                             *({"id": fid, "cause": None} for fid in ("M-3", "mi-1", "mi-2"))]},
+                  os.path.join("divergence", "links.jsonl"))
+        found = load(mod.cmd_divergence(URL, self.dir)["path"])["divergences"]
+        self.assertEqual([(d["kind"], d["coverable"]) for d in found], [("chain", ["M-2", "C-1"])])
+        spec = self.save({"covers": found[0]["coverable"], "location_of": "C-1", "text": "t",
+                          "approach": "a"}, os.path.join("divergence", "redesign-D-1.jsonl"))
+        self.assertEqual(mod.cmd_redesign(URL, self.dir, spec, None)["id"], "C-2")
+        self.preview(os.path.join(self.dir, "draft.jsonl"))
+        self.assert_layouts("divergence/history.jsonl", "divergence/changes.jsonl",
+                            "divergence/head-files.jsonl", "divergence/divergences.jsonl",
+                            "draft.jsonl")
+
     def test_a_failed_write_leaves_the_file_as_it_was(self):
         path = os.path.join(self.dir, "draft.jsonl")
         draft = {"url": URL, "kind": "review", "findings": [{"id": "mi-1", "selected": True}],
@@ -6266,6 +7175,10 @@ class Cli(unittest.TestCase):
             (["fixes", URL, "t", "d"], "cmd_fixes", (URL, "t", "d")),
             (["pushed", URL, "c"], "cmd_pushed", (URL, "c")),
             (["replies", URL, "t", "d", "--lang", "ja"], "cmd_replies", (URL, "t", "d", "ja")),
+            (["history", URL, "t"], "cmd_history", (URL, "t")),
+            (["divergence", URL, "t"], "cmd_divergence", (URL, "t")),
+            (["redesign", URL, "t", "--spec", "s"], "cmd_redesign", (URL, "t", "s", None)),
+            (["redesign", URL, "t", "--undo", "M-1"], "cmd_redesign", (URL, "t", None, "M-1")),
             (["preview", URL, "j"], "cmd_preview", (URL, "j")),
             (["post", URL, "j"], "cmd_post", (URL, "j", None)),
             (["post", URL, "j", "--commits", "c"], "cmd_post", (URL, "j", "c")),
@@ -6273,6 +7186,12 @@ class Cli(unittest.TestCase):
             with mock.patch.object(mod, name, return_value="answer") as stub:
                 self.assertEqual(mod.dispatch(mod.parser().parse_args(argv)), "answer")
             stub.assert_called_once_with(*expected)
+
+    def test_redesign_takes_a_spec_or_an_undo(self):
+        for extra in ([], ["--spec", "s", "--undo", "M-1"]):
+            with self.subTest(extra=extra), mock.patch("sys.stderr"), \
+                    self.assertRaises(SystemExit):
+                mod.parser().parse_args(["redesign", URL, "t", *extra])
 
 
 if __name__ == "__main__":
