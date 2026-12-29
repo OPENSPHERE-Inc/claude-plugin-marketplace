@@ -168,7 +168,8 @@ RECORD_LISTS = {
     "draft.jsonl": (("findings", "finding"), ("prior", "prior"), ("waived", "waived")),
     "replies.jsonl": (("replies", "reply"),),
     "r.jsonl": (("replies", "reply"),),
-    "history.jsonl": (("runs", "run"), ("findings", "finding"), ("replies", "reply")),
+    "history.jsonl": (("runs", "run"), ("findings", "finding"), ("replies", "reply"),
+                      ("checks", "check")),
     "changes.jsonl": (("pairs", "pair"), ("files", "file")),
     "head-files.jsonl": (("files", "head_file"),),
     "divergences.jsonl": (("divergences", "divergence"),),
@@ -6117,14 +6118,120 @@ class DivergenceHistory(DivergenceBase):
             "history_path": None, "changes_path": None, "head_files_path": None, "runs": runs})
         self.assertFalse(os.path.exists(self.divergence_dir))
 
-    def test_no_selected_finding_needs_no_detection_and_no_github(self):
+    def test_no_finding_of_this_run_needs_no_detection_and_no_github(self):
         self.reviews(1)
         discussion = self.current("M-3", text="Unsettled discussion: which cache?")
-        for current in ((), [self.current("M-2", selected=False)], [discussion]):
-            with self.subTest(current=current):
-                self.inputs([self.earlier("M-1", 1)], current)
-                self.assert_not_needed("no_selected_finding", None)
-                self.assertEqual([c for c in self.gh.calls if c[0] == "gh"], [])
+        settled = self.earlier("M-1", 1, state="verified")
+        asked = self.earlier("M-1", 1, text="Unsettled discussion: which cache?")
+        for earlier in ((), [settled], [asked]):
+            for current in ((), [self.current("M-2", selected=False)], [discussion]):
+                with self.subTest(earlier=earlier, current=current):
+                    self.inputs(earlier, current)
+                    self.assert_not_needed("no_finding", None)
+                    self.assertEqual([c for c in self.gh.calls if c[0] == "gh"], [])
+
+    def test_an_earlier_finding_not_checked_is_not_one_left_open(self):
+        self.reviews(1)
+        for change in ({"checked": False, "note": ""}, {"note": ""}, {"state": "verified"}):
+            with self.subTest(change=change):
+                self.inputs([self.earlier("M-1", 1)])
+                path = os.path.join(self.dir, "draft.jsonl")
+                draft = load(path)
+                draft["prior"][0].update(change)
+                self.save(draft)
+                self.assert_not_needed("no_finding", None)
+
+    def test_a_finding_left_open_needs_the_detection(self):
+        self.reviews(1)
+        self.inputs([self.earlier("M-1", 1)])
+        self.assertTrue(self.history()["needed"])
+        history = self.loaded("history.jsonl")
+        self.assertEqual([(f["id"], f["state"]) for f in history["findings"]], [("M-1", "open")])
+        self.assertEqual(history["checks"],
+                         [{"finding": "M-1", "run": 2, "text": "note of M-1"}])
+
+    def test_a_finding_of_no_run_left_open_needs_none(self):
+        self.reviews(1)
+        self.inputs([self.earlier("M-1", 1, state="verified"), self.earlier("M-2", 9)])
+        self.assert_not_needed("no_finding", 2)
+
+    def said(self, text, review, own=True):
+        return {"author": "me" if own else "pal", "own": own, "text": text,
+                "created_at": "2026-11-02T00:00:00Z", "holder": f"review:{review}"}
+
+    def test_the_checks_of_earlier_runs_come_from_what_those_runs_posted(self):
+        self.reviews(3)
+        self.gh.reviews[1]["body"] = (
+            "## Merge gate: BLOCK\n\n### Earlier findings\n\n"
+            f"- 💬 **M-1** · blocking: not resolved — [thread]({URL}#discussion_r101)\n"
+            f"- 💬 **M-2** · blocking: not resolved — [comment]({URL}#x) — still leaks\n"
+            "- ✅ **M-4**: resolved — done")
+        outside = {"target": {"kind": "review", "id": 11}}
+        self.inputs([
+            self.earlier("M-1", 1, state="verified", replies=[
+                self.said("💬 **Major M-1**: not resolved at 2222222222. The cache is stale.", 12),
+                self.said("💬 **Major M-1**: said by hand", 99),
+                self.said("💬 **Major M-1**: not mine", 12, own=False),
+                self.said("I still see it", 12),
+                self.said("💬 **Major M-9**: another", 12),
+                self.said("✅ **Major M-1**: resolved at 3333333333.", 13)]),
+            self.earlier("M-2", 1, **outside), self.earlier("M-4", 1, **outside)])
+        self.history()
+        self.assertEqual(self.loaded("history.jsonl")["checks"], [
+            {"finding": "M-1", "run": 2,
+             "text": "💬 **Major M-1**: not resolved at 2222222222. The cache is stale."},
+            {"finding": "M-2", "run": 2,
+             "text": f"- 💬 **M-2** · blocking: not resolved — [comment]({URL}#x) — still leaks"},
+            {"finding": "M-2", "run": 4, "text": "note of M-2"},
+            {"finding": "M-4", "run": 4, "text": "note of M-4"}])
+        self.assertNotIn("holder", self.loaded("history.jsonl")["replies"][0])
+
+    def test_a_run_that_did_not_verify_a_finding_did_not_find_it_left_open(self):
+        self.reviews(2)
+        for lang, state in (("en", "not_verified"), ("ja", "not_verified"), ("ja", "unresolved")):
+            with self.subTest(lang=lang, state=state):
+                labels = mod.LABELS[lang]
+                self.gh.reviews[1]["body"] = mod.prior_line(
+                    {"url": URL}, {"id": "M-1", "state": "open", "note": "", "blocking": True,
+                                   "checked": state == "unresolved",
+                                   "target": {"kind": "review", "id": 11}}, labels, True)
+                self.assertIn(labels[state], self.gh.reviews[1]["body"])
+                self.gh.reviews[1]["body"] = (
+                    f"## Merge gate: BLOCK\n\n{self.gh.reviews[1]['body']}")
+                self.inputs([self.earlier("M-1", 1, target={"kind": "review", "id": 11})])
+                self.history()
+                self.assertEqual([c["run"] for c in self.loaded("history.jsonl")["checks"]],
+                                 [2, 3] if state == "unresolved" else [3])
+
+    def test_changes_hold_the_files_of_findings_left_open(self):
+        """Also a file that only what was left names, which the fix broke."""
+        self.reviews(1)
+        patch = "@@ -1 +1 @@\n-a\n+b"
+        self.compare(self.COMMITS[0], HEAD, ("src/a.py", patch, {}), ("src/z.py", patch, {}),
+                     ("src/new.py", patch, {"previous_filename": "src/was.py"}),
+                     ("src/other.py", patch, {}))
+        self.inputs([self.earlier("M-1", 1)])
+        path = os.path.join(self.dir, "draft.jsonl")
+        draft = load(path)
+        draft["prior"][0]["note"] = "`src/z.py:1` now deadlocks with src/was.py."
+        self.save(draft)
+        self.history()
+        self.assertEqual([f["path"] for f in self.files()], ["src/a.py", "src/z.py", "src/new.py"])
+        self.assertEqual(self.files_not_shown(), [["src/other.py"]])
+
+    def files_not_shown(self):
+        return [pair["others"] for pair in self.loaded("changes.jsonl")["pairs"]]
+
+    def test_changes_follow_a_rename_after_the_finding(self):
+        self.reviews(2)
+        patch = "@@ -1 +1 @@\n-a\n+b"
+        self.compare(self.COMMITS[0], self.COMMITS[1],
+                     ("new.py", patch, {"previous_filename": "old.py"}))
+        self.compare(self.COMMITS[1], HEAD, ("new.py", patch, {}))
+        self.inputs([self.earlier("M-1", 1, "old.py:1")])
+        self.history()
+        self.assertEqual([(f["to_run"], f["path"]) for f in self.files()],
+                         [(2, "new.py"), (3, "new.py")])
 
     def test_no_earlier_run_needs_no_detection(self):
         self.gh.reviews = [
@@ -6236,15 +6343,16 @@ class DivergenceHistory(DivergenceBase):
                    ("src/c.py", "@@ -1 +1 @@", {})]
         self.compare(one, two, *changed)
         self.compare(two, HEAD, *changed)
-        self.inputs([self.earlier("M-1", 1, "src/c.py:1"), self.earlier("M-2", 2, "src/b.py"),
+        self.inputs([self.earlier("M-1", 1, "src/c.py:1", "verified"),
+                     self.earlier("M-2", 2, "src/b.py", "verified"),
                      self.earlier("M-3", 2, "PR")], [self.current("M-4", "./src/a.py:3")])
         self.history()
         changes = self.loaded("changes.jsonl")
         self.assertEqual(changes["pairs"], [
             {"from_run": 1, "to_run": 2, "from_commit": one, "to_commit": two, "comparable": True,
-             "why": None, "complete": True},
+             "why": None, "complete": True, "others": ["src/c.py"]},
             {"from_run": 2, "to_run": 3, "from_commit": two, "to_commit": HEAD, "comparable": True,
-             "why": None, "complete": True}])
+             "why": None, "complete": True, "others": ["src/b.py", "src/c.py"]}])
         self.assertEqual([(f["to_run"], f["path"]) for f in changes["files"]],
                          [(2, "src/a.py"), (2, "src/b.py"), (3, "src/a.py")])
         self.assertEqual(changes["files"][0], {
@@ -6290,7 +6398,7 @@ class DivergenceHistory(DivergenceBase):
         self.history()
         self.assertEqual(self.loaded("changes.jsonl")["pairs"], [
             {"from_run": 1, "to_run": 2, "from_commit": None, "to_commit": HEAD,
-             "comparable": False, "why": "no_commit", "complete": False}])
+             "comparable": False, "why": "no_commit", "complete": False, "others": []}])
 
     def test_another_compare_failure_is_an_error(self):
         self.reviews(1)
@@ -6429,12 +6537,17 @@ class DivergenceHistory(DivergenceBase):
 
 
 class Divergence(DivergenceBase):
-    def history(self, *findings, states=None, redesigns=()):
-        """history.jsonl with findings given as (ID, run); the last run is the current one."""
-        self.last = max(run for _, run in findings)
+    def history(self, *findings, states=None, redesigns=(), checks=()):
+        """history.jsonl with findings and checks given as (ID, run); the last run is the current
+        one.
+        """
+        self.last = max(run for _, run in [*findings, *checks])
+        self.checks = list(checks)
         os.makedirs(self.divergence_dir, exist_ok=True)
         dump(self.path("history.jsonl"), {
             "run": self.last, "head_sha": HEAD, "runs": [], "replies": [],
+            "checks": [{"finding": fid, "run": run, "text": f"left of {fid} at {run}"}
+                       for fid, run in checks],
             "findings": [{"id": fid, "run": run, "severity": mod.severity_of(fid),
                           "location": "a.py:1", "text": f"text of {fid}", "recommendation": [],
                           "redesign": fid in redesigns, "note": None, "reason": None,
@@ -6443,11 +6556,13 @@ class Divergence(DivergenceBase):
                          for fid, run in findings]})
         self.later = [fid for fid, run in findings if run > 1]
 
-    def write_links(self, links):
-        dump(self.path("links.jsonl"), {"links": links})
+    def write_links(self, links, **fields):
+        dump(self.path("links.jsonl"), {"links": links, **fields})
 
-    def detect(self, causes=None, reverts=(), replaces=None):
-        """What divergence prints and writes for `causes`, the cause of each finding by ID."""
+    def detect(self, causes=None, reverts=(), replaces=None, left=None):
+        """What divergence prints and writes for `causes`, the cause of each finding by ID, and
+        `left`, that of each check by (ID, run), or the finding with the same problem as "=ID".
+        """
         causes, replaces = causes or {}, replaces or {}
         links = []
         for fid in self.later:
@@ -6458,7 +6573,13 @@ class Divergence(DivergenceBase):
                               "reverts": fid in reverts})
             else:
                 links.append({"id": fid, "cause": None})
-        self.write_links(links)
+        entries = []
+        for fid, run in self.checks:
+            cause = (left or {}).get((fid, run))
+            entries.append({"id": fid, "run": run, **(
+                {"cause": None} if cause is None else {"same_as": cause[1:]}
+                if cause.startswith("=") else {"cause": cause, "fix": f"fix of {cause}"})})
+        self.write_links(links, **({"left": entries} if entries else {}))
         result = mod.cmd_divergence(URL, self.dir)
         self.assertEqual(result["path"], self.path("divergences.jsonl"))
         written = load(result["path"])
@@ -6537,9 +6658,130 @@ class Divergence(DivergenceBase):
         self.assertEqual(first, {
             "id": "M-1", "run": 1, "severity": "Major", "location": "a.py:1",
             "text": "text of M-1", "state": "verified", "redesign": False, "url": f"{URL}#M-1",
-            "cause": None, "fix": None, "reverts": False})
+            "left": False, "same_as": None, "cause": None, "fix": None, "reverts": False})
         self.assertEqual((second["cause"], second["fix"], second["reverts"]),
                          ("M-1", "fix of M-1", False))
+
+    def nodes(self, *args, **kwargs):
+        """The finding ID and run of each entry of each divergence."""
+        return [[(f["id"], f["run"]) for f in d["findings"]]
+                for d in self.detect(*args, **kwargs)[1]]
+
+    def test_a_finding_the_fixes_leave_open_makes_a_chain(self):
+        """Each fix breaks something else that the same finding records."""
+        self.history(("M-1", 1), checks=[("M-1", 2), ("M-1", 3)])
+        result, (divergence,) = self.detect(left={("M-1", 2): "M-1", ("M-1", 3): "M-1"})
+        self.assertEqual((result["links"], result["preceding_links"]), (1, 1))
+        self.assertEqual((divergence["kind"], divergence["coverable"]), ("chain", ["M-1"]))
+        self.assertEqual([(f["run"], f["left"], f["cause"], f["fix"], f["text"])
+                          for f in divergence["findings"]],
+                         [(1, False, None, None, "text of M-1"),
+                          (2, True, "M-1", "fix of M-1", "left of M-1 at 2"),
+                          (3, True, "M-1", "fix of M-1", "left of M-1 at 3")])
+
+    def test_a_finding_left_open_by_no_fix_makes_no_link(self):
+        self.history(("M-1", 1), checks=[("M-1", 2), ("M-1", 3)])
+        self.assertEqual(self.nodes(), [])
+        result, divergences = self.detect(left={("M-1", 3): "M-1"})
+        self.assertEqual((result["links"], divergences), (1, []))
+
+    def test_a_chain_passes_from_a_new_finding_to_one_left_open(self):
+        """The runs of a pull request whose third run raised nothing new."""
+        self.history(("M-1", 1), ("M-2", 1), ("M-3", 2),
+                     checks=[("M-1", 2), ("M-2", 2), ("M-1", 3), ("M-2", 3), ("M-3", 3)])
+        result, (divergence,) = self.detect(
+            {"M-3": "M-2"}, left={("M-1", 2): "=M-3", ("M-2", 2): "=M-3",
+                                  ("M-1", 3): "M-3", ("M-2", 3): "=M-1"})
+        self.assertEqual((result["links"], result["preceding_links"]), (1, 1))
+        self.assertEqual([(f["id"], f["run"], f["same_as"]) for f in divergence["findings"]],
+                         [("M-2", 1, None), ("M-3", 2, None), ("M-1", 3, None), ("M-2", 3, "M-1")])
+        self.assertEqual(divergence["coverable"], ["M-1", "M-2", "M-3"])
+
+    def test_a_cause_is_taken_where_it_was_last_left_open_by_a_fix(self):
+        self.history(("M-1", 1), ("M-2", 3), checks=[("M-1", 2)])
+        self.assertEqual(self.nodes({"M-2": "M-1"}, left={("M-1", 2): "M-1"}),
+                         [[("M-1", 1), ("M-1", 2), ("M-2", 3)]])
+        self.assertEqual(self.nodes({"M-2": "M-1"}), [])
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 3), checks=[("M-1", 2)])
+        self.assertEqual(self.nodes({"M-2": "M-1", "M-3": "M-1"}, left={("M-1", 2): "=M-2"}),
+                         [[("M-1", 1), ("M-2", 2), ("M-3", 3)]])
+        self.history(("M-1", 1), ("M-2", 1), ("M-3", 3), checks=[("M-1", 2), ("M-2", 2)])
+        self.assertEqual(self.nodes({"M-3": "M-1"}, left={("M-1", 2): "=M-2"}), [])
+
+    def test_a_cause_left_open_as_a_problem_no_fix_caused_keeps_its_chain(self):
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 3), ("M-4", 4), checks=[("M-2", 3)])
+        causes = {"M-2": "M-1", "M-4": "M-2"}
+        for left in ({}, {("M-2", 3): "=M-3"}):
+            with self.subTest(left=left):
+                self.assertEqual(self.nodes(causes, left=left),
+                                 [[("M-1", 1), ("M-2", 2), ("M-4", 4)]])
+
+    def test_a_redesign_finding_ends_the_chain_of_what_it_replaced_was_the_same_as(self):
+        self.history(("M-1", 1), ("M-2", 1), ("M-3", 2), ("M-4", 3), ("M-5", 4),
+                     redesigns=("M-4",), checks=[("M-2", 2)])
+        for cause in ("M-2", "M-3"):
+            with self.subTest(cause=cause):
+                self.assertEqual(self.nodes({"M-3": "M-1", "M-5": cause},
+                                            left={("M-2", 2): "=M-3"},
+                                            replaces={"M-4": ["M-2"]}), [])
+
+    def test_a_problem_left_that_a_new_finding_raises_counts_once_and_can_be_covered(self):
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 3), checks=[("M-1", 3), ("M-2", 3)])
+        result, (divergence,) = self.detect({"M-2": "M-1", "M-3": "M-2"},
+                                            left={("M-1", 3): "=M-3"})
+        self.assertEqual((result["links"], divergence["coverable"]), (1, ["M-1", "M-2", "M-3"]))
+
+    def test_a_finding_left_open_is_no_oscillation(self):
+        self.history(("M-1", 1), checks=[("M-1", 2)])
+        self.assertEqual(self.found(left={("M-1", 2): "M-1"}), [])
+
+    def test_a_redesign_finding_left_open_starts_its_own_chain(self):
+        self.history(("M-1", 1), ("M-2", 2), ("M-3", 3), redesigns=("M-3",),
+                     checks=[("M-1", 2), ("M-3", 4), ("M-3", 5)])
+        left = {("M-1", 2): "M-1", ("M-3", 4): "M-3", ("M-3", 5): "M-3"}
+        self.assertEqual(self.nodes({"M-2": "M-1"}, left=left, replaces={"M-3": ["M-2", "M-1"]}),
+                         [[("M-3", 3), ("M-3", 4), ("M-3", 5)]])
+
+    def test_a_link_past_a_redesign_finding_that_replaced_what_was_left_does_not_count(self):
+        self.history(("M-1", 1), ("M-2", 3), redesigns=("M-2",),
+                     checks=[("M-1", 2), ("M-1", 4)])
+        left = {("M-1", 2): "M-1", ("M-1", 4): "M-1"}
+        self.assertEqual(self.nodes(left=left, replaces={"M-2": ["M-1"]}), [])
+        self.assertEqual(self.nodes(left=left, replaces={"M-2": []}),
+                         [[("M-1", 1), ("M-1", 2), ("M-1", 4)]])
+
+    def test_malformed_entries_of_findings_left_open_are_removed_and_named(self):
+        self.history(("M-1", 1), ("M-2", 1), ("M-3", 2),
+                     checks=[("M-1", 2), ("M-2", 2), ("M-1", 3)])
+        links = [{"id": "M-3", "cause": None}]
+        one = {"id": "M-1", "run": 2, "cause": "M-1", "fix": "f"}
+        two = {"id": "M-2", "run": 2, "same_as": "M-1"}
+        three = {"id": "M-1", "run": 3, "cause": "M-3", "fix": "f"}
+        self.write_links(links, left=[one, two, three])
+        self.assertEqual(mod.cmd_divergence(URL, self.dir)["links"], 1)
+        for name, left in {
+            "none": None, "not a list": {}, "not an object": [one, two, "M-1"],
+            "one missing": [one, two], "one twice": [one, two, three, three],
+            "another run": [one, two, {**three, "run": 4}],
+            "a run of no number": [one, two, {**three, "run": "3"}],
+            "a run of a bool": [{**one, "run": True}, two, three],
+            "an ID of no string": [one, two, {**three, "id": ["M-1"]}],
+            "neither a cause nor the same problem": [one, {"id": "M-2", "run": 2}, three],
+            "both": [one, {**two, "cause": None}, three],
+            "an unknown cause": [one, two, {**three, "cause": "M-9"}],
+            "a cause of the same run": [{**one, "cause": "M-3"}, two, three],
+            "a blank fix": [{**one, "fix": " "}, two, three],
+            "the same as itself": [{"id": "M-1", "run": 2, "same_as": "M-1"}, two, three],
+            "the same as one of another run": [one, two, {"id": "M-1", "run": 3, "same_as": "M-3"}],
+            "the same as one that is the same": [{"id": "M-1", "run": 2, "same_as": "M-2"},
+                                                 two, three],
+            "the same as no string": [one, {**two, "same_as": ["M-1"]}, three],
+        }.items():
+            with self.subTest(name):
+                self.write_links(links, **({} if left is None else {"left": left}))
+                with self.assertRaisesRegex(mod.Error, r"missing or malformed: .*links\.jsonl \("):
+                    mod.cmd_divergence(URL, self.dir)
+                self.assertFalse(os.path.exists(self.path("links.jsonl")))
 
     def test_a_chain_counts_anew_from_a_redesign_finding(self):
         """The findings a redesign replaced link to nothing after it."""
@@ -6704,6 +6946,21 @@ class Redesign(Base):
                 self.assertEqual((result["id"], result["severity"], result["blocking"],
                                   record["location"], record["placement"]), expected)
 
+    def test_a_redesign_finding_can_cover_earlier_findings_alone(self):
+        for location, expected in (("src/b.py:2", ("src/b.py:2", "inline")),
+                                   ("src/b.py:900", ("src/b.py:900", "file")),
+                                   ("PR", ("PR", "body"))):
+            with self.subTest(location):
+                self.save(self.before)
+                result = self.redesign(["M-7"], None, location=location)
+                draft, by_id = self.loaded()
+                record = by_id[result["id"]]
+                self.assertEqual((result["id"], record["location"], record["placement"]),
+                                 ("M-12", *expected))
+                self.assertEqual((by_id["M-7"]["state"], record["blocking"]), ("waived", True))
+                self.assertEqual(self.undo("M-12")["restored"], ["M-7"])
+                self.assertEqual(self.loaded()[0], self.before)
+
     def test_the_id_follows_every_id_in_use(self):
         self.save({"comments": {}, "used": ["M-20", "mi-5"]}, "finding-ids.jsonl")
         self.assertEqual(self.redesign()["id"], "M-21")
@@ -6716,7 +6973,15 @@ class Redesign(Base):
     def test_a_refused_spec_leaves_the_draft_and_itself(self):
         before = read_text(self.draft_path)
         for name, spec in {
-            "no covers": {"covers": ()}, "only an earlier finding": {"covers": ("M-7",)},
+            "no covers": {"covers": ()},
+            "only an earlier finding with no place": {"covers": ("M-7",), "location_of": None},
+            "only an earlier finding with its own place": {"covers": ("M-7",),
+                                                           "location_of": "M-7"},
+            "a file the pull request does not change": {
+                "covers": ("M-7",), "location_of": None, "location": "src/zzz.py:1"},
+            "a blank place": {"covers": ("M-7",), "location_of": None, "location": " "},
+            "a place of no string": {"covers": ("M-7",), "location_of": None, "location": 3},
+            "a place beside a finding of this run": {"location": "src/a.py:10"},
             "twice": {"covers": ("M-10", "M-10")}, "unknown": {"covers": ("M-10", "M-99")},
             "not selected": {"covers": ("M-10", "M-11")},
             "verified": {"covers": ("M-10", "M-8")},
@@ -7098,6 +7363,12 @@ class Layout(PriorBase):
             self.add_ids(f"thread:{50 + n}", f"M-{n}")
             gh.compare_files[f"{str(n) * 40}...{'2' * 40 if n == 1 else HEAD}"] = [
                 {"filename": "src/a.py", "status": "modified", "patch": f"@@ -1 +1 @@{SEPARATORS}"}]
+        left = "💬 **Major M-1**: not resolved at 2222222222. It still fails."
+        for cid, review, body in ((61, 2, left), (62, None, "Any news?")):
+            gh.review_comments.append({
+                "id": cid, "user": {"login": "me"}, "pull_request_review_id": review,
+                "path": "src/a.py", "line": 10, "in_reply_to_id": 51, "body": body,
+                "created_at": "2026-11-02T00:00:00Z"})
         gh.files = [{**FILES[0], "sha": "f" * 40}]
         gh.blobs["f" * 40] = {"text": "x\n", "isBinary": False, "isTruncated": False}
         self.prior("gate")
@@ -7112,9 +7383,14 @@ class Layout(PriorBase):
         self.assertEqual([(f["id"], f["run"], f["state"]) for f in history["findings"]],
                          [("M-1", 1, "verified"), ("M-2", 2, "open"), ("C-1", 3, "new"),
                           ("M-3", 3, "new"), ("mi-1", 3, "new"), ("mi-2", 3, "new")])
+        self.assertEqual(history["checks"], [{"finding": "M-1", "run": 2, "text": left},
+                                             {"finding": "M-2", "run": 3, "text": "still broken"}])
+        self.assertNotIn("holder", read_text(os.path.join(self.dir, "posted", "batch-1.jsonl")))
         self.save({"links": [{"id": "M-2", "cause": "M-1", "fix": "f", "reverts": False},
                              {"id": "C-1", "cause": "M-2", "fix": "g", "reverts": False},
-                             *({"id": fid, "cause": None} for fid in ("M-3", "mi-1", "mi-2"))]},
+                             *({"id": fid, "cause": None} for fid in ("M-3", "mi-1", "mi-2"))],
+                   "left": [{"id": "M-1", "run": 2, "cause": None},
+                            {"id": "M-2", "run": 3, "same_as": "C-1"}]},
                   os.path.join("divergence", "links.jsonl"))
         found = load(mod.cmd_divergence(URL, self.dir)["path"])["divergences"]
         self.assertEqual([(d["kind"], d["coverable"]) for d in found], [("chain", ["M-2", "C-1"])])
