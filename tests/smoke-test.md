@@ -217,8 +217,8 @@ scratch repository: they post to GitHub under your account.
     - It says why the current approach cannot settle the problem, lists every problem the
       redesign covers, and links to the comments of the first two runs' findings on the parsing.
     - It does not mention divergence, chains, or runs, and has no finding ID outside its heading.
-  - That review's body lists each finding of the first two runs that the redesign covers with `➖`,
-    and the threads of those findings have no new reply.
+  - That review's body lists each finding of the first two runs that the redesign covers with `➖`
+    and the redesign finding's ID, and the threads of those findings have no new reply.
   - The fourth run checks the redesign finding as one finding and gives one result for it.
     While that run waited at the preview, `findings` in `.claude/tmp/cgh-gate-*/prior.jsonl` had
     it once, with `"redesign": true`, and held no finding it covered.

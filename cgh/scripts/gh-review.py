@@ -573,7 +573,7 @@ LABELS = {
         "comment_lang": "Comments go out in",
         "withdrawn": "Judged withdrawn from comments, code not checked",
         "redesign": "Redesign",
-        "covered_by": "Covered by the redesign finding {id}",
+        "covered_by": "covered by the redesign finding {id}",
     },
     "ja": {
         "recommendation": "推奨",
@@ -2612,12 +2612,14 @@ def comment_link(url, target, labels):
 
 
 def prior_line(draft, record, labels, post):
-    """The line of the review body that shows an earlier finding's state and whether it blocks,
-    with a link to the comment that raised it while it stays open, and its note when its result
-    goes out here.
+    """The line of the review body that shows an earlier finding's state, or the redesign finding
+    that covers it, and whether it blocks, with a link to the comment that raised it while it stays
+    open, and its note when its result goes out here.
     """
     icon = {"verified": "✅", "waived": "➖"}.get(record["state"], "💬")
-    state = {"verified": labels["resolved"], "waived": labels["waived"]}.get(
+    waived = (labels["covered_by"].format(id=record["covered_by"]) if record.get("covered_by")
+              else labels["waived"])
+    state = {"verified": labels["resolved"], "waived": waived}.get(
         record["state"], labels["unresolved" if record["checked"] else "not_verified"])
     link = (comment_link(draft.get("url"), record["target"], labels)
             if record["state"] == "open" else "")

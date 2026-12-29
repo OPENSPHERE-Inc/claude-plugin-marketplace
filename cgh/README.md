@@ -274,8 +274,8 @@ about the divergence:
   them does, and counts toward the verdict as any finding does.
 - The findings of this run that it covers are not posted: the preview lists them under what is not
   posted, with its ID in the reason. An earlier finding it covers, one not resolved or not
-  verified, shows as waived in the review body and no longer counts toward the verdict, since the
-  redesign finding carries its problem.
+  verified, shows with `➖` and the redesign finding's ID in the review body and no longer counts
+  toward the verdict, since the redesign finding carries its problem.
 - When you drop it at the preview, the findings it covers come back, and the skill shows a new
   preview. You can also ask for a redesign at the preview.
 - Later runs verify it as one finding, which is resolved only when every problem it lists is, and

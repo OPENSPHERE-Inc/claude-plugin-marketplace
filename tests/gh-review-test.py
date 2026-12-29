@@ -7059,7 +7059,7 @@ class Redesign(Base):
         self.assertEqual((result["verdict"], result["selected"], result["wording_missing"]),
                          ("BLOCK", 1, []))
         self.assertIn("**Major M-12** · ブロッキング [再設計]", text)
-        self.assertIn("- ➖ **M-7** · ブロッキング: レビュアー判断により取り下げ\n", text)
+        self.assertIn("- ➖ **M-7** · ブロッキング: 再設計の指摘 M-12 に統合\n", text)
         self.assertIn("- ⚠️ **M-10** `src/a.py:99`: 再設計の指摘 M-12 に統合\n", text)
         self.assertNotIn("discussion_r70", text)
         posted = read_text(result["post_preview_path"])
@@ -7069,8 +7069,10 @@ class Redesign(Base):
         bodies = [t["body"] for t in self.gh.named("addPullRequestReviewThread")]
         self.assertEqual(len(bodies), 1)
         self.assertTrue(bodies[0].startswith("**Major M-12** · blocking [Redesign] `src/a.py:99`"))
-        self.assertIn("- ➖ **M-7** · blocking: waived by the reviewer",
-                      self.gh.named("submitPullRequestReview")[0]["body"])
+        body = self.gh.named("submitPullRequestReview")[0]["body"]
+        self.assertIn("- ➖ **M-7** · blocking: covered by the redesign finding M-12", body)
+        for shown in (body, text[text.index("## マージゲート"):]):
+            self.assertEqual(mod.withdrawn_ids(shown, True), ["M-7"])
 
     def test_the_verdict_no_longer_counts_what_is_covered(self):
         self.before["prior"][0]["blocking"] = False
