@@ -127,7 +127,7 @@ Include `template_id` (Read from the template's frontmatter) in the return value
 
 ### 発散
 
-以前の実行の指摘への修正が、新たな指摘を生み続けていないかを確かめる。そうした発散ごとに、指摘を 1 件の再設計の指摘に置き換えるか、そのまま残すかを、ユーザーが選ぶ。実行とは、プルリクエスト上のユーザーのゲートレビュー 1 件、または今回のゲートを指す。`{directory}` は `{tmp_dir}/divergence` とする。
+以前の実行の指摘への修正が、新たな指摘を生み続けていないか、または別の箇所を壊して指摘を未解決のまま残し続けていないかを確かめる。そうした発散ごとに、指摘を 1 件の再設計の指摘に置き換えるか、そのまま残すかを、ユーザーが選ぶ。実行とは、プルリクエスト上のユーザーのゲートレビュー 1 件、または今回のゲートを指す。`{directory}` は `{tmp_dir}/divergence` とする。
 
 1. `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py history '{pr_url}' '{tmp_dir}'` を実行する。`needed`、`history_path`、`changes_path`、`head_files_path` が出力される。`needed` が false なら § 文面 に進む。
 2. `Agent(subagent_type="cgh:comment-writer", prompt=...)` を起動する:
@@ -165,21 +165,22 @@ Include `template_id` (Read from the template's frontmatter) in the return value
 
 返された `template_id` は `ff69b991-41fe-4101-8dec-f299bb1eedaf` でなければならない。
 5. `{directory}/divergences.jsonl` と調査結果を Read する。発散ごとに次をユーザーに示す。ユーザーは用語を知らないことがあるので、`{doc_lang}` で平易に書く:
-   - 何が起きているか: 修正が指摘を生み続けているのか、指摘が以前の修正を戻すよう求めているのか。
-   - 実行ごとの指摘と、その間の修正。
+   - 何が起きているか: 修正が指摘を生み続けているか、形を変えて未解決のまま残し続けているのか、指摘が以前の修正を戻すよう求めているのか。
+   - 実行ごとの指摘と、各実行が以前の指摘に残っていると確かめたこと、その間の修正。
    - 源泉。
    - 修正案と、それぞれが対象とする指摘、推奨する案。
    - 選択肢: 修正案のどれかで作者に再設計を求める（文言と対象の指摘は変えてよい）か、指摘をそのまま残すか。
 
    ターンを終え、ユーザーがすべての発散について選んだら先に進む。
-6. 再設計する発散ごとに、`{directory}/redesign-{id}.jsonl`（`{id}` はその発散の ID）を 1 つの JSON オブジェクト `{"covers": ["M-9", "M-5"], "location_of": "M-9", "text": "...", "approach": "..."}` として 1 行に書き、`python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py redesign '{pr_url}' '{tmp_dir}' --spec '{directory}/redesign-{id}.jsonl'` を実行する。対象の指摘が投稿内容から外れ、再設計の指摘が `{tmp_dir}/draft.jsonl` に加わる。以後、最後の `redesign` が出力した `selected_ids` と `prior_ids` を、`draft` のものに代えて使う。
-   - `covers`: 選ばれた案が対象とする指摘に、ユーザーの変更を反映したもの。今回の実行の選択された指摘（1 件以上）と、まだ未解決の前回までの指摘からなる。文面が `Unsettled discussion:` で始まる指摘は対象にできない。
-   - `location_of`: 対象のうち、それらを最もよく代表する今回の実行の指摘。再設計の指摘はその場所に投稿される。
+6. 再設計する発散ごとに、`{directory}/redesign-{id}.jsonl`（`{id}` はその発散の ID）を 1 つの JSON オブジェクト `{"covers": ["M-9", "M-5"], "location_of": "M-9", "text": "...", "approach": "..."}`（`covers` が前回までの指摘だけなら、`location_of` に代えて `location` を持つ）として 1 行に書き、`python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py redesign '{pr_url}' '{tmp_dir}' --spec '{directory}/redesign-{id}.jsonl'` を実行する。対象の指摘が投稿内容から外れ、再設計の指摘が `{tmp_dir}/draft.jsonl` に加わる。以後、最後の `redesign` が出力した `selected_ids` と `prior_ids` を、`draft` のものに代えて使う。
+   - `covers`: 選ばれた案が対象とする指摘に、ユーザーの変更を反映したもの。今回の実行の選択された指摘と、まだ未解決の前回までの指摘のうち 1 件以上からなる。文面が `Unsettled discussion:` で始まる指摘は対象にできない。
+   - `location_of`: 対象のうち、それらを最もよく代表する、今回の実行で初めて挙がった指摘。未解決のまま残った前回までの指摘は不可。再設計の指摘はその場所に投稿される。
+   - `location`: 修正案の `location`。修正案なしにユーザーが求めた再設計では、プルリクエストが変更するファイルの中の場所を head での `path:line` で、ファイルの外の問題なら `PR` とする。
    - `text` と `approach`: `${CLAUDE_PLUGIN_ROOT}/rules/wording.md` § 再設計の指摘 のとおり `{doc_lang}` で書く。
 
 ここでの失敗は、`leader.md` の定めにかかわらず、このスキルを中止させない:
 
-- 手順 1〜4 で、コマンドが非ゼロで終了したか、`template_id` が一致しないか、出力が欠落または不正なら、その手順を 1 回だけやり直す。`divergence` のエラーが `links.jsonl` を挙げるときは、手順 2 から 1 回だけやり直す。調査結果は、発散が欠けているか、発散ごとの推奨がちょうど 1 つでないか、修正案の `covers` が空か、発散の `coverable` にない ID を含むか、`state` が `new` の指摘を含まないとき、不正とする。2 回目の失敗では、何が失敗したかと、すでに検知した発散があればその指摘をユーザーに伝え、指摘をそのまま残して § 文面 に進む。
+- 手順 1〜4 で、コマンドが非ゼロで終了したか、`template_id` が一致しないか、出力が欠落または不正なら、その手順を 1 回だけやり直す。`divergence` のエラーが `links.jsonl` を挙げるときは、手順 2 から 1 回だけやり直す。調査結果は、発散が欠けているか、発散ごとの推奨がちょうど 1 つでないか、修正案の `covers` が空か、発散の `coverable` にない ID を含むとき、不正とする。2 回目の失敗では、何が失敗したかと、すでに検知した発散があればその指摘をユーザーに伝え、指摘をそのまま残して § 文面 に進む。
 - `redesign` がファイルを拒否したら（ドラフトは変わっていない）、ファイルを直して 1 回だけ再実行する。再び拒否されたら、ユーザーに伝え、その発散の指摘をそのまま残して先に進む。
 
 ### 文面

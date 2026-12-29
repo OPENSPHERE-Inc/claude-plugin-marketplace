@@ -127,7 +127,7 @@ Run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py draft '{pr_url}' '{tmp_d
 
 ### Divergence
 
-Find out whether the fixes for earlier runs' findings keep producing new findings. For each such divergence, the user chooses whether one redesign finding takes the place of its findings or they stay as they are. A run is one gate review of the user's on the pull request, or this one. `{directory}` is `{tmp_dir}/divergence`.
+Find out whether the fixes for earlier runs' findings keep producing new findings, or keep breaking something else that leaves a finding open. For each such divergence, the user chooses whether one redesign finding takes the place of its findings or they stay as they are. A run is one gate review of the user's on the pull request, or this one. `{directory}` is `{tmp_dir}/divergence`.
 
 1. Run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py history '{pr_url}' '{tmp_dir}'`. It prints `needed`, `history_path`, `changes_path`, and `head_files_path`. When `needed` is false, go on to § Wording.
 2. Launch `Agent(subagent_type="cgh:comment-writer", prompt=...)`:
@@ -165,21 +165,22 @@ Include `template_id` (Read from the template's frontmatter) in the return value
 
 The returned `template_id` must be `ff69b991-41fe-4101-8dec-f299bb1eedaf`.
 5. Read `{directory}/divergences.jsonl` and the investigation. For each divergence, show the user, in `{doc_lang}` and in plain words, since they may not know the term:
-   - What is happening: fixes keep producing findings, or a finding asks to undo an earlier fix.
-   - Its findings run by run, with the fixes between them.
+   - What is happening: fixes keep producing findings or keep leaving one open in a new way, or a finding asks to undo an earlier fix.
+   - Its findings run by run, with what each run found left of an earlier one and the fixes between them.
    - The source.
    - The proposals, each with the findings it covers, and which one is recommended.
    - The choice: ask the author for a redesign by one of the proposals, whose wording and covered findings the user may change, or keep the findings as they are.
 
    End your turn, and go on once the user has chosen for every divergence.
-6. For each divergence to redesign, write `{directory}/redesign-{id}.jsonl`, `{id}` being the divergence's, as one JSON object on one line, `{"covers": ["M-9", "M-5"], "location_of": "M-9", "text": "...", "approach": "..."}`, and run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py redesign '{pr_url}' '{tmp_dir}' --spec '{directory}/redesign-{id}.jsonl'`. It takes the covered findings out of what goes out and adds the redesign finding to `{tmp_dir}/draft.jsonl`. From here on, the `selected_ids` and `prior_ids` the last `redesign` printed replace those of `draft`.
-   - `covers`: the findings the chosen proposal covers, with the user's changes: selected findings of this run, at least one, and earlier findings still open. A finding whose text starts with `Unsettled discussion:` cannot be covered.
-   - `location_of`: the covered finding of this run that best represents them. The redesign finding goes out at its location.
+6. For each divergence to redesign, write `{directory}/redesign-{id}.jsonl`, `{id}` being the divergence's, as one JSON object on one line, `{"covers": ["M-9", "M-5"], "location_of": "M-9", "text": "...", "approach": "..."}`, with `location` in place of `location_of` when `covers` holds only earlier findings, and run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py redesign '{pr_url}' '{tmp_dir}' --spec '{directory}/redesign-{id}.jsonl'`. It takes the covered findings out of what goes out and adds the redesign finding to `{tmp_dir}/draft.jsonl`. From here on, the `selected_ids` and `prior_ids` the last `redesign` printed replace those of `draft`.
+   - `covers`: the findings the chosen proposal covers, with the user's changes: one or more of the selected findings of this run and the earlier findings still open. A finding whose text starts with `Unsettled discussion:` cannot be covered.
+   - `location_of`: the covered finding first raised in this run, not an earlier one left open, that best represents them. The redesign finding goes out at its location.
+   - `location`: the proposal's `location`, or, for a redesign the user asks for without one, the place in a file the pull request changes, as `path:line` at the head, or `PR` for a problem outside the files.
    - `text` and `approach`: in `{doc_lang}`, as `${CLAUDE_PLUGIN_ROOT}/rules/wording.md` § Redesign findings says.
 
 A failure here does not abort this skill, whatever `leader.md` says:
 
-- When, in steps 1 to 4, a command exits non-zero, a `template_id` does not match, or an output is missing or malformed, do that step once more, or, when the error of `divergence` names `links.jsonl`, start again from step 2, once. The investigation is malformed when it leaves out a divergence, when it does not recommend exactly one proposal for each, or when a proposal's `covers` is empty, holds an ID outside the divergence's `coverable`, or holds no finding whose `state` is `new`. On a second failure, tell the user what failed and the findings of any divergence already detected, keep the findings as they are, and go on to § Wording.
+- When, in steps 1 to 4, a command exits non-zero, a `template_id` does not match, or an output is missing or malformed, do that step once more, or, when the error of `divergence` names `links.jsonl`, start again from step 2, once. The investigation is malformed when it leaves out a divergence, when it does not recommend exactly one proposal for each, or when a proposal's `covers` is empty or holds an ID outside the divergence's `coverable`. On a second failure, tell the user what failed and the findings of any divergence already detected, keep the findings as they are, and go on to § Wording.
 - When `redesign` refuses the file, which leaves the draft as it was, correct the file and run it once more. When it refuses again, tell the user, keep that divergence's findings as they are, and go on.
 
 ### Wording

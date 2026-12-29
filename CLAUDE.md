@@ -335,7 +335,8 @@ These hold across skills; a change that breaks one breaks a workflow silently.
     `cgh/skills/gate/templates/divergence-links.md` restates the link and what reverts a fix,
     the `divergence` command of `cgh/scripts/gh-review.py` computes the other two, and
     `cgh/skills/gate/templates/divergence-investigate.md` sums them up. The gate leaves out the
-    over-specified prompt on purpose.
+    over-specified prompt on purpose. It also counts, as a link, a finding that a fix leaves
+    open by breaking something else, since its runs do not raise such a problem again.
   - The names of the redesign category (`Redesign` / `再設計`) in `LABELS` of
     `cgh/scripts/gh-review.py` are restated in `cgh/skills/resolve/templates/posted-extract.md`,
     which recognizes a posted redesign finding by them.
