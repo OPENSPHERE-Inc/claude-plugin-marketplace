@@ -233,6 +233,53 @@ problems, such as a failed check and the claim it contradicts, is resolved only 
 A decline does not resolve a contradicted claim, work left open, or an unsettled discussion, and no
 other comment in the conversation withdraws a claim or records the work.
 
+A fix for one run's finding can cause the next run's finding, run after run. From the second run
+on, the skill checks before the preview whether that is happening. It looks for two forms of
+divergence:
+
+- **A chain of fixes that does not shrink**: a finding of this run takes issue with what the fix
+  for an earlier finding introduced or changed, that finding did so with a still earlier fix, and
+  so on across three or more runs, while this run has at least as many findings caused by earlier
+  fixes as the run before. A finding that only lies where a fix was made, and points at a problem
+  older than the fix, does not count.
+- **An oscillation**: a finding of this run asks to undo the fix for an earlier finding, or asks
+  for a change that contradicts it.
+
+A run here is a gate review of yours that is on the pull request and not dismissed, or the current
+one. A finding belongs to the run that first posted it, and the runs of a chain need not be
+consecutive. Waived findings and unsettled discussions are left out. The check works the same with
+`--incremental`.
+
+When there is a divergence, a sub-agent investigates its source. The skill then stops and shows
+you, for each divergence, the findings run by run with the fixes between them, the source, and one
+or more proposals to break it, with one recommended and the findings each covers. You choose, since
+the pull request's author cannot be expected to know this concept:
+
+- **Ask for a redesign**: one redesign finding takes the place of the findings it covers. You can
+  change the proposal's wording and which findings it covers.
+- **Keep the findings**: they go on to the preview as they are.
+
+Without a divergence, the skill does not stop for this. When the check or the investigation fails
+and fails again on a retry, the skill tells you and goes on with the findings as they are.
+
+A redesign finding goes out as an ordinary finding that the author can act on without knowing
+about the divergence:
+
+- Its category is `Redesign`, or `再設計` in Japanese comments. It says why the current approach
+  cannot settle the problem and which problems the new design has to settle, with links to the
+  earlier findings, and recommends the chosen approach. It mentions neither the divergence nor the
+  ID of any other finding.
+- It has an ID of its own and the highest severity among the findings it covers, blocks when any of
+  them does, and counts toward the verdict as any finding does.
+- The findings of this run that it covers are not posted: the preview lists them under what is not
+  posted, with its ID in the reason. An earlier finding it covers, one not resolved or not
+  verified, shows as waived in the review body and no longer counts toward the verdict, since the
+  redesign finding carries its problem.
+- When you drop it at the preview, the findings it covers come back, and the skill shows a new
+  preview. You can also ask for a redesign at the preview.
+- Later runs verify it as one finding, which is resolved only when every problem it lists is, and
+  count chains anew from it.
+
 With `--incremental`, the code stage reviews only the commits added since your latest gate review
 on the pull request, from the commit GitHub records for that review to the head. The review body
 names that commit, so that a reader knows a PASS did not cover the whole code again. Everything
@@ -501,6 +548,10 @@ The state lives on the pull request, so a later run needs nothing from an earlie
 - Reading finding IDs and judging where findings stand take sub-agents on every run, cost tokens,
   and can vary between runs. An ID removed from a comment's text, or misread, can make a finding
   take a new ID.
+- `/cgh:gate`'s check for a divergence rests on a sub-agent's judgment of which fix caused which
+  finding, so it can vary between runs. It can miss a divergence when the commits of two gate
+  reviews cannot be compared, as after a force push or a rebase, or when a diff is too large to be
+  read whole.
 - The skill writes comments and replies from the review documents, whose text comes from
   reviewers that read the pull request. It leaves out `@` mentions outside code from that text,
   but may miss one: a `@` mention left in what goes out notifies that person, and an HTML comment
