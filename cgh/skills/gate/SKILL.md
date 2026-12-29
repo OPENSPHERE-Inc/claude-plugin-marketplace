@@ -123,14 +123,77 @@ Include `template_id` (Read from the template's frontmatter) in the return value
 
 The returned `template_id` must be `d76407d5-7ea4-4a7a-89e2-cffbb00f1d38`; on mismatch, launch it again, and abort when it happens twice.
 
-Run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py draft '{pr_url}' '{tmp_dir}' '{document_path}' --kind gate --lang {lang}`, adding `--prior-doc '{prior_document}'` when it is not `(none)`, `--blocking '{tmp_dir}/blocking.jsonl'` when you judged, `--force-comment` when given, and `--since {since}` when `{since}` is not null. It writes `{tmp_dir}/draft.jsonl` and prints `unchanged`, the findings verified earlier whose verification still holds, which the review body leaves out and no reply answers, `blocking_unjudged`, the selected findings the judgment left out, which count as blocking, and `blocking_fallback`, the earlier findings still open with no blocking mark on the pull request, which their severity decided: tell the user the IDs in all three. When its error names `blocking.jsonl`, which it has removed if the file was malformed, launch the writer once more and run it again. On a second failure, abort with its error. Then follow § Comment wording with `{json_path}` = `{tmp_dir}/draft.jsonl`.
+Run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py draft '{pr_url}' '{tmp_dir}' '{document_path}' --kind gate --lang {lang}`, adding `--prior-doc '{prior_document}'` when it is not `(none)`, `--blocking '{tmp_dir}/blocking.jsonl'` when you judged, `--force-comment` when given, and `--since {since}` when `{since}` is not null. It writes `{tmp_dir}/draft.jsonl` and prints `unchanged`, the findings verified earlier whose verification still holds, which the review body leaves out and no reply answers, `blocking_unjudged`, the selected findings the judgment left out, which count as blocking, and `blocking_fallback`, the earlier findings still open with no blocking mark on the pull request, which their severity decided: tell the user the IDs in all three. When its error names `blocking.jsonl`, which it has removed if the file was malformed, launch the writer once more and run it again. On a second failure, abort with its error.
+
+### Divergence
+
+Find out whether the fixes for earlier runs' findings keep producing new findings. For each such divergence, the user chooses whether one redesign finding takes the place of its findings or they stay as they are. A run is one gate review of the user's on the pull request, or this one. `{directory}` is `{tmp_dir}/divergence`.
+
+1. Run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py history '{pr_url}' '{tmp_dir}'`. It prints `needed`, `history_path`, `changes_path`, and `head_files_path`. When `needed` is false, go on to § Wording.
+2. Launch `Agent(subagent_type="cgh:comment-writer", prompt=...)`:
+
+```
+As your first action, you MUST Read `${CLAUDE_PLUGIN_ROOT}/skills/gate/templates/divergence-links.md`. Do not perform any other judgment, action, or tool call before the Read completes. After reading, follow its instructions.
+
+Variables (substitute into the template's {{...}} placeholders):
+- history_path: {history_path}
+- changes_path: {changes_path}
+- output_path: {directory}/links.jsonl
+- doc_lang: {doc_lang}
+
+Include `template_id` (Read from the template's frontmatter) in the return value.
+```
+
+The returned `template_id` must be `c1574f9b-c4a3-418c-9f30-ed4c4e536f93`.
+3. Run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py divergence '{pr_url}' '{tmp_dir}'`. It writes `{directory}/divergences.jsonl` and prints `divergences`, their count. When it is 0, go on to § Wording.
+4. Launch `Agent(subagent_type="cgh:divergence-investigator", prompt=...)`, with `{n}` = 1, or 2 when you do this step again:
+
+```
+As your first action, you MUST Read `${CLAUDE_PLUGIN_ROOT}/skills/gate/templates/divergence-investigate.md`. Do not perform any other judgment, action, or tool call before the Read completes. After reading, follow its instructions.
+
+Variables (substitute into the template's {{...}} placeholders):
+- divergences_path: {directory}/divergences.jsonl
+- history_path: {history_path}
+- changes_path: {changes_path}
+- head_files_path: {head_files_path}
+- pr_body_path: {pr_body_path}
+- output_path: {directory}/investigation-{n}.jsonl
+- doc_lang: {doc_lang}
+
+Include `template_id` (Read from the template's frontmatter) in the return value.
+```
+
+The returned `template_id` must be `ff69b991-41fe-4101-8dec-f299bb1eedaf`.
+5. Read `{directory}/divergences.jsonl` and the investigation. For each divergence, show the user, in `{doc_lang}` and in plain words, since they may not know the term:
+   - What is happening: fixes keep producing findings, or a finding asks to undo an earlier fix.
+   - Its findings run by run, with the fixes between them.
+   - The source.
+   - The proposals, each with the findings it covers, and which one is recommended.
+   - The choice: ask the author for a redesign by one of the proposals, whose wording and covered findings the user may change, or keep the findings as they are.
+
+   End your turn, and go on once the user has chosen for every divergence.
+6. For each divergence to redesign, write `{directory}/redesign-{id}.jsonl`, `{id}` being the divergence's, as one JSON object on one line, `{"covers": ["M-9", "M-5"], "location_of": "M-9", "text": "...", "approach": "..."}`, and run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py redesign '{pr_url}' '{tmp_dir}' --spec '{directory}/redesign-{id}.jsonl'`. It takes the covered findings out of what goes out and adds the redesign finding to `{tmp_dir}/draft.jsonl`. From here on, the `selected_ids` and `prior_ids` the last `redesign` printed replace those of `draft`.
+   - `covers`: the findings the chosen proposal covers, with the user's changes: selected findings of this run, at least one, and earlier findings still open. A finding whose text starts with `Unsettled discussion:` cannot be covered.
+   - `location_of`: the covered finding of this run that best represents them. The redesign finding goes out at its location.
+   - `text` and `approach`: in `{doc_lang}`, as `${CLAUDE_PLUGIN_ROOT}/rules/wording.md` § Redesign findings says.
+
+A failure here does not abort this skill, whatever `leader.md` says:
+
+- When, in steps 1 to 4, a command exits non-zero, a `template_id` does not match, or an output is missing or malformed, do that step once more, or, when the error of `divergence` names `links.jsonl`, start again from step 2, once. The investigation is malformed when it leaves out a divergence, when it does not recommend exactly one proposal for each, or when a proposal's `covers` is empty, holds an ID outside the divergence's `coverable`, or holds no finding whose `state` is `new`. On a second failure, tell the user what failed and the findings of any divergence already detected, keep the findings as they are, and go on to § Wording.
+- When `redesign` refuses the file, which leaves the draft as it was, correct the file and run it once more. When it refuses again, tell the user, keep that divergence's findings as they are, and go on.
+
+### Wording
+
+Follow § Comment wording with `{json_path}` = `{tmp_dir}/draft.jsonl`.
 
 ## Step 4 — Confirm and post
 
 Follow § Confirm and post with `{json_path}` = `{tmp_dir}/draft.jsonl`. When the user waives an earlier finding, set the `state` of its `prior` line to `waived`: it gets neither a reply nor an explanation in the review body, and later runs neither check nor report it. Set `waived` only when the user waives the finding itself. A request to keep back only its reply does not waive it, and the gate has no way to do only that: leave `state` as it is, tell the user that keeping it back takes waiving the finding, which drops the finding from the verdict and from later runs, and wait for their instruction without posting, even when the same message tells you to post. When the user changes whether a finding or an earlier finding blocks, set its `blocking` to match. When a finding becomes blocking, also set its `selected` to true: the verdict and what goes out count only selected findings. When a change makes `overview` wrong, or it mentions a finding that is not selected, rewrite it and `post_overview` to match: your wording is not a change the user's words determine, so show the new preview and ask for the instruction to post. When you show the preview and an earlier finding stays not verified because the code cannot settle it, tell the user that they can waive it now if it is dealt with.
 
+A `finding` line whose `redesign` is true takes the place of the lines whose `covered_by` is its `id`. `redesign` set a covered `finding` line's `selected` to false and a covered `prior` line's `state` to `waived`, the one exception to the rule that only the user's waiver sets `waived`. When the user drops a redesign finding or wants a covered finding posted on its own, do not edit `selected` or `state` yourself: run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py redesign '{pr_url}' '{tmp_dir}' --undo {id}` with the redesign finding's `id`, which brings the covered findings back, and, when the user still wants a redesign with other findings covered, follow § Divergence step 6 again. Then take out the restored findings the user does not want posted either, tell the user the IDs in `restored`, write the wording that is missing, show the new preview, and ask for the instruction to post. When `preview` refuses because a redesign finding and a finding it covers do not agree, run the `redesign --undo` its error names, bring the draft in line with the user's instructions again, and run `preview` again. When the user asks for a redesign at the preview, follow § Divergence step 6, with any unused name in place of `{id}` when the redesign is not for a detected divergence.
+
 The script computes the verdict, the event, and each finding's place from `{json_path}`: do not choose them yourself. The verdict heading shows `PASS` or `BLOCK`, from `verdict_labels` of `{json_path}` in the preview and from `post_verdict_labels` in its place, when it is there, in what goes out. Each of them keeps both keys, `PASS` and `BLOCK`, each a single line that is not blank. When `preview` exits with an error that names one of them, correct it and run `preview` again; on a second failure, abort with its error.
 
 ## Step 5 — Report
 
-Report `verdict`, `review_url`, the count in `replies` that `post` printed, the IDs in `fallbacks`, the count of `unchanged`, the IDs in `waived` and `demoted` from Step 1, and `{prior_document}` when it is not `(none)`. Name the files in `adrs`. With `--incremental`, add what the code stage covered: the changes since `{since}`, or the whole diff and why. When `recovered_from` is not null, add that error: the call failed but the review went out. When `own_pr` is true, the verdict is BLOCK, and `--force-comment` is not given, add that GitHub refuses Request Changes on your own pull request, so it went out as Comment with the verdict in the body. When the verdict is PASS and `own_pr` is false, add that a Request Changes you sent earlier stays on GitHub until it is dismissed, and that dismissing it takes that review's findings out of later runs. After BLOCK, say to run `/cgh:gate` again once the findings are addressed, and repeat Step 4's note for any such earlier finding. Then finish.
+Report `verdict`, `review_url`, the count in `replies` that `post` printed, the IDs in `fallbacks`, the count of `unchanged`, the IDs in `waived` and `demoted` from Step 1, and `{prior_document}` when it is not `(none)`. Name the files in `adrs`. Give the ID of each redesign finding posted, with the IDs in its `covers`. With `--incremental`, add what the code stage covered: the changes since `{since}`, or the whole diff and why. When `recovered_from` is not null, add that error: the call failed but the review went out. When `own_pr` is true, the verdict is BLOCK, and `--force-comment` is not given, add that GitHub refuses Request Changes on your own pull request, so it went out as Comment with the verdict in the body. When the verdict is PASS and `own_pr` is false, add that a Request Changes you sent earlier stays on GitHub until it is dismissed, and that dismissing it takes that review's findings out of later runs. After BLOCK, say to run `/cgh:gate` again once the findings are addressed, and repeat Step 4's note for any such earlier finding. Then finish.

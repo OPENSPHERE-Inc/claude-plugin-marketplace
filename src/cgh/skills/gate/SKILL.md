@@ -123,14 +123,77 @@ Include `template_id` (Read from the template's frontmatter) in the return value
 
 返された `template_id` は `d76407d5-7ea4-4a7a-89e2-cffbb00f1d38` でなければならない。不一致なら起動し直し、2 回起きたら中止する。
 
-`python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py draft '{pr_url}' '{tmp_dir}' '{document_path}' --kind gate --lang {lang}` を実行する。`{prior_document}` が `(none)` でなければ `--prior-doc '{prior_document}'` を、判定したなら `--blocking '{tmp_dir}/blocking.jsonl'` を、指定されていれば `--force-comment` を、`{since}` が null でなければ `--since {since}` を追加する。`{tmp_dir}/draft.jsonl` が書き出され、`unchanged`（以前に検証済みで解決が保たれており、レビュー本文に載せず返信もしない指摘）、`blocking_unjudged`（判定から漏れた選択済みの指摘で、ブロッキングとして数える）、`blocking_fallback`（プルリクエスト上にブロッキングの表示がなく、重大度で決まった未解決の前回までの指摘）が出力される: 3 つすべての ID をユーザーに伝える。エラーが `blocking.jsonl` を挙げるとき（不正なファイルなら削除されている）は、書き手をもう一度起動して再実行する。2 回目の失敗では、そのエラーで中止する。その後、`{json_path}` = `{tmp_dir}/draft.jsonl` で § コメントの文面 に従う。
+`python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py draft '{pr_url}' '{tmp_dir}' '{document_path}' --kind gate --lang {lang}` を実行する。`{prior_document}` が `(none)` でなければ `--prior-doc '{prior_document}'` を、判定したなら `--blocking '{tmp_dir}/blocking.jsonl'` を、指定されていれば `--force-comment` を、`{since}` が null でなければ `--since {since}` を追加する。`{tmp_dir}/draft.jsonl` が書き出され、`unchanged`（以前に検証済みで解決が保たれており、レビュー本文に載せず返信もしない指摘）、`blocking_unjudged`（判定から漏れた選択済みの指摘で、ブロッキングとして数える）、`blocking_fallback`（プルリクエスト上にブロッキングの表示がなく、重大度で決まった未解決の前回までの指摘）が出力される: 3 つすべての ID をユーザーに伝える。エラーが `blocking.jsonl` を挙げるとき（不正なファイルなら削除されている）は、書き手をもう一度起動して再実行する。2 回目の失敗では、そのエラーで中止する。
+
+### 発散
+
+以前の実行の指摘への修正が、新たな指摘を生み続けていないかを確かめる。そうした発散ごとに、指摘を 1 件の再設計の指摘に置き換えるか、そのまま残すかを、ユーザーが選ぶ。実行とは、プルリクエスト上のユーザーのゲートレビュー 1 件、または今回のゲートを指す。`{directory}` は `{tmp_dir}/divergence` とする。
+
+1. `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py history '{pr_url}' '{tmp_dir}'` を実行する。`needed`、`history_path`、`changes_path`、`head_files_path` が出力される。`needed` が false なら § 文面 に進む。
+2. `Agent(subagent_type="cgh:comment-writer", prompt=...)` を起動する:
+
+```
+As your first action, you MUST Read `${CLAUDE_PLUGIN_ROOT}/skills/gate/templates/divergence-links.md`. Do not perform any other judgment, action, or tool call before the Read completes. After reading, follow its instructions.
+
+Variables (substitute into the template's {{...}} placeholders):
+- history_path: {history_path}
+- changes_path: {changes_path}
+- output_path: {directory}/links.jsonl
+- doc_lang: {doc_lang}
+
+Include `template_id` (Read from the template's frontmatter) in the return value.
+```
+
+返された `template_id` は `c1574f9b-c4a3-418c-9f30-ed4c4e536f93` でなければならない。
+3. `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py divergence '{pr_url}' '{tmp_dir}'` を実行する。`{directory}/divergences.jsonl` が書き出され、その件数 `divergences` が出力される。0 なら § 文面 に進む。
+4. `Agent(subagent_type="cgh:divergence-investigator", prompt=...)` を起動する。`{n}` は 1、この手順をやり直すときは 2 とする:
+
+```
+As your first action, you MUST Read `${CLAUDE_PLUGIN_ROOT}/skills/gate/templates/divergence-investigate.md`. Do not perform any other judgment, action, or tool call before the Read completes. After reading, follow its instructions.
+
+Variables (substitute into the template's {{...}} placeholders):
+- divergences_path: {directory}/divergences.jsonl
+- history_path: {history_path}
+- changes_path: {changes_path}
+- head_files_path: {head_files_path}
+- pr_body_path: {pr_body_path}
+- output_path: {directory}/investigation-{n}.jsonl
+- doc_lang: {doc_lang}
+
+Include `template_id` (Read from the template's frontmatter) in the return value.
+```
+
+返された `template_id` は `ff69b991-41fe-4101-8dec-f299bb1eedaf` でなければならない。
+5. `{directory}/divergences.jsonl` と調査結果を Read する。発散ごとに次をユーザーに示す。ユーザーは用語を知らないことがあるので、`{doc_lang}` で平易に書く:
+   - 何が起きているか: 修正が指摘を生み続けているのか、指摘が以前の修正を戻すよう求めているのか。
+   - 実行ごとの指摘と、その間の修正。
+   - 源泉。
+   - 修正案と、それぞれが対象とする指摘、推奨する案。
+   - 選択肢: 修正案のどれかで作者に再設計を求める（文言と対象の指摘は変えてよい）か、指摘をそのまま残すか。
+
+   ターンを終え、ユーザーがすべての発散について選んだら先に進む。
+6. 再設計する発散ごとに、`{directory}/redesign-{id}.jsonl`（`{id}` はその発散の ID）を 1 つの JSON オブジェクト `{"covers": ["M-9", "M-5"], "location_of": "M-9", "text": "...", "approach": "..."}` として 1 行に書き、`python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py redesign '{pr_url}' '{tmp_dir}' --spec '{directory}/redesign-{id}.jsonl'` を実行する。対象の指摘が投稿内容から外れ、再設計の指摘が `{tmp_dir}/draft.jsonl` に加わる。以後、最後の `redesign` が出力した `selected_ids` と `prior_ids` を、`draft` のものに代えて使う。
+   - `covers`: 選ばれた案が対象とする指摘に、ユーザーの変更を反映したもの。今回の実行の選択された指摘（1 件以上）と、まだ未解決の前回までの指摘からなる。文面が `Unsettled discussion:` で始まる指摘は対象にできない。
+   - `location_of`: 対象のうち、それらを最もよく代表する今回の実行の指摘。再設計の指摘はその場所に投稿される。
+   - `text` と `approach`: `${CLAUDE_PLUGIN_ROOT}/rules/wording.md` § 再設計の指摘 のとおり `{doc_lang}` で書く。
+
+ここでの失敗は、`leader.md` の定めにかかわらず、このスキルを中止させない:
+
+- 手順 1〜4 で、コマンドが非ゼロで終了したか、`template_id` が一致しないか、出力が欠落または不正なら、その手順を 1 回だけやり直す。`divergence` のエラーが `links.jsonl` を挙げるときは、手順 2 から 1 回だけやり直す。調査結果は、発散が欠けているか、発散ごとの推奨がちょうど 1 つでないか、修正案の `covers` が空か、発散の `coverable` にない ID を含むか、`state` が `new` の指摘を含まないとき、不正とする。2 回目の失敗では、何が失敗したかと、すでに検知した発散があればその指摘をユーザーに伝え、指摘をそのまま残して § 文面 に進む。
+- `redesign` がファイルを拒否したら（ドラフトは変わっていない）、ファイルを直して 1 回だけ再実行する。再び拒否されたら、ユーザーに伝え、その発散の指摘をそのまま残して先に進む。
+
+### 文面
+
+`{json_path}` = `{tmp_dir}/draft.jsonl` で § コメントの文面 に従う。
 
 ## Step 4 — 確認と投稿
 
 `{json_path}` = `{tmp_dir}/draft.jsonl` で § 確認と投稿 に従う。ユーザーが前回までの指摘を取り下げたら、その `prior` 行の `state` を `waived` にする: その指摘には返信もレビュー本文の説明も出さず、以後の実行では確認も報告もしない。`waived` にするのは、ユーザーがその指摘自体を取り下げたときだけである。その返信だけを控える依頼は取り下げではなく、ゲートにはそれだけを控える方法がない: `state` はそのままにし、控えるには指摘の取り下げが必要で、取り下げると指摘が判定と以後の実行の対象から外れることをユーザーに伝え、同じメッセージが投稿を指示していても、投稿せずに指示を待つ。ユーザーが指摘や前回までの指摘のブロッキングを変更したら、その `blocking` を合わせる。指摘がブロッキングになったら、その `selected` も true にする: 判定と投稿内容は選択済みの指摘だけを数える。変更で `overview` が実態と合わなくなったとき、または選択されていない指摘に触れているときは、それと `post_overview` を書き直す: 自分で書いた文面はユーザーの言葉で決まる変更ではないので、新しいプレビューを示して投稿の指示を求める。プレビューを示すとき、コードから判定できないために未検証のままの前回までの指摘があれば、対応済みならその場で取り下げを指示できることをユーザーに伝える。
 
+`redesign` が true の `finding` 行は、`covered_by` がその `id` である行に取って代わる。対象の `finding` 行の `selected` を false に、対象の `prior` 行の `state` を `waived` にしたのは `redesign` であり、これは、ユーザーが取り下げたときだけ `waived` にするという規則のただ 1 つの例外である。ユーザーが再設計の指摘を取り下げるか、対象の指摘を別に投稿するよう求めたら、`selected` や `state` を自分で編集せず、再設計の指摘の `id` で `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py redesign '{pr_url}' '{tmp_dir}' --undo {id}` を実行して対象の指摘を戻し、ユーザーが対象を変えた再設計をなお求めるなら、§ 発散 の手順 6 に再び従う。その後、戻した指摘のうちユーザーが投稿も望まないものを外し、`restored` の ID をユーザーに伝え、足りない文面を書き、新しいプレビューを示して投稿の指示を求める。再設計の指摘とその対象の指摘が食い違うことを理由に `preview` が拒否したら、エラーが挙げる `redesign --undo` を実行し、ドラフトをユーザーの指示に合わせ直して `preview` を再実行する。ユーザーがプレビューで再設計を求めたら、§ 発散 の手順 6 に従う。検知した発散についての再設計でなければ、`{id}` の代わりに未使用の名前を使う。
+
 判定、イベント、各指摘の投稿先はスクリプトが `{json_path}` から算出する: 自分で選ばない。判定の見出しには `PASS` か `BLOCK` が表示される。プレビューでは `{json_path}` の `verdict_labels` から、投稿する本文では `post_verdict_labels` があればその代わりにそこから取られる。どちらも `PASS` と `BLOCK` の両方のキーを持ち、各値は空でない 1 行とする。`preview` がそのどちらかを挙げるエラーで終了したら、直して `preview` を再実行し、2 回目の失敗ではそのエラーで中止する。
 
 ## Step 5 — 報告
 
-`verdict`、`review_url`、`post` が出力した `replies` の件数、`fallbacks` の ID、`unchanged` の件数、Step 1 の `waived` と `demoted` の ID、`(none)` でなければ `{prior_document}` を報告する。`adrs` のファイルを挙げる。`--incremental` 指定時は、コードの段階が対象とした範囲（`{since}` 以降の変更、または差分全体とその理由）を添える。`recovered_from` が null でなければ、その呼び出しは失敗したがレビューは投稿されたとしてそのエラーを添える。`own_pr` が true で判定が BLOCK、かつ `--force-comment` が指定されていないなら、GitHub は自分のプルリクエストへの Request Changes を拒否するため、判定を本文に記載して Comment で送ったことを添える。判定が PASS で `own_pr` が false なら、以前に送った Request Changes は dismiss されるまで GitHub に残ることと、dismiss するとそのレビューの指摘が以後の実行の対象外になることを添える。BLOCK の後は、指摘への対応後に `/cgh:gate` を再度実行するよう伝え、そのような前回までの指摘があれば Step 4 の案内を繰り返す。その後終了する。
+`verdict`、`review_url`、`post` が出力した `replies` の件数、`fallbacks` の ID、`unchanged` の件数、Step 1 の `waived` と `demoted` の ID、`(none)` でなければ `{prior_document}` を報告する。`adrs` のファイルを挙げる。投稿した再設計の指摘ごとに、その ID と `covers` の ID を挙げる。`--incremental` 指定時は、コードの段階が対象とした範囲（`{since}` 以降の変更、または差分全体とその理由）を添える。`recovered_from` が null でなければ、その呼び出しは失敗したがレビューは投稿されたとしてそのエラーを添える。`own_pr` が true で判定が BLOCK、かつ `--force-comment` が指定されていないなら、GitHub は自分のプルリクエストへの Request Changes を拒否するため、判定を本文に記載して Comment で送ったことを添える。判定が PASS で `own_pr` が false なら、以前に送った Request Changes は dismiss されるまで GitHub に残ることと、dismiss するとそのレビューの指摘が以後の実行の対象外になることを添える。BLOCK の後は、指摘への対応後に `/cgh:gate` を再度実行するよう伝え、そのような前回までの指摘があれば Step 4 の案内を繰り返す。その後終了する。

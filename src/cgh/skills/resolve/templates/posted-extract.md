@@ -30,6 +30,8 @@ template_id: 3ab4949f-308c-4ca8-b856-0e6f91dfc72f
 
 項目には、プルリクエストのコードまたは説明文について指摘する問題ごとにエントリを作り、要約、状況報告、質問、他への返信など問題を指摘しないものにはエントリを作らない: 他の人の指摘への対応を報告する `viewer` の返信は何も指摘しない。コメントが指摘した問題は、対応済みに見えてもエントリを残す: それを示すのは `state` だけであり、エントリのない問題はすべての確認から外れる。エントリの `id` には、`earlier_ids` のうちそのコメントが同じ問題に与えている ID を入れ、該当するものがなければ省く。その判定の見出しで始まるレビュー本文には概要がある: 判定の見出しの後から、件数の行、小見出し、本文末のうち最初のものまでの文章である。概要は他で挙げた指摘と以前の結果をまとめるもので、問題を指摘しない: エントリを作らない。
 
+再設計の指摘には、レビュー本文に他の指摘と並んでいるときも、問題ごとではなく 1 件のエントリを作る。再設計の指摘とは、見出しの角括弧のカテゴリーが `Redesign` または `再設計` で、挙げた問題を解決する 1 つの新しい設計を求める、マージゲートの指摘である。そのエントリの `redesign` を true とし、他のエントリでは `redesign` を省く。その `text` には、現在の方針では問題を解決できない理由と、新しい設計が解決すべきすべての問題を 1 行で書き、以前の指摘のコメントへのリンクを URL も含めてすべて残す。その `recommendation` は、求めている方針とする。
+
 各エントリの `state`:
 
 - `open` — 判断基準となる回答がまだないか、最新の回答が確認の余地を残している: 修正したという主張、未解決のままという報告、質問。
@@ -43,6 +45,6 @@ template_id: 3ab4949f-308c-4ca8-b856-0e6f91dfc72f
 
 `{{output_path}}` を 1 つの JSON オブジェクトとして 1 行に書き込む:
 
-`{"findings": [{"key": "thread:123", "id": "M-1", "state": "declined", "severity": "Major", "text": "...", "recommendation": "...", "reason": "...", "context": "..."}, {"key": "review:456", "id": "M-3", "state": "open", "severity": "Major", "text": "...", "location": "a.py:1"}], "skipped": [{"key": "thread:789", "reason": "other_kind"}, {"key": "thread:790", "reason": "no_problem", "why": "..."}]}`
+`{"findings": [{"key": "thread:123", "id": "M-1", "state": "declined", "severity": "Major", "text": "...", "recommendation": "...", "reason": "...", "context": "..."}, {"key": "review:456", "id": "M-3", "state": "open", "severity": "Major", "text": "...", "location": "a.py:1"}, {"key": "thread:124", "id": "M-6", "state": "open", "severity": "Major", "text": "...", "recommendation": "...", "redesign": true}], "skipped": [{"key": "thread:789", "reason": "other_kind"}, {"key": "thread:790", "reason": "no_problem", "why": "..."}]}`
 
 戻り値: `{"path": "{{output_path}}", "template_id": "<このテンプレートの template_id>"}`

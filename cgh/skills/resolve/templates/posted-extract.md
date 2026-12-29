@@ -30,6 +30,8 @@ Whatever an item's `key`, a `viewer` comment in a `conversation` line with a res
 
 Give an item an entry per problem it raises in the pull request's code or description, and none when it raises none, such as a summary, a status report, a question, or a reply to something else: a `viewer` reply that reports what was done about someone else's finding raises nothing. A problem the comment raised keeps its entry however settled it looks: only its `state` says so, and a problem with no entry drops out of every check. Set an entry's `id` to the ID in `earlier_ids` that the comment gives the same problem, and leave it out when none does. A review body that opens with that verdict heading has an overview: the prose after the verdict heading, up to the first of a finding count line, a subheading, and the end of the body. It sums up findings raised elsewhere and earlier results, and raises no problem: give it no entry.
 
+A redesign finding gets one entry, not one per problem, also when it stands among other findings in a review body: a merge gate's finding whose heading has the category `Redesign` or `再設計` in its brackets and which asks for one new design that settles the problems it lists. Set `redesign` to true on its entry, and leave `redesign` out of every other. Its `text` holds, on one line, why the current approach cannot settle the problem and every problem the new design has to settle, with every link to an earlier finding's comment kept, URL included. Its `recommendation` is the approach it asks for.
+
 Each entry's `state`:
 
 - `open` — no answer that counts yet, or the latest answer leaves it to be checked: a claim that it is fixed, a report that it is still unresolved, a question.
@@ -43,6 +45,6 @@ List in `skipped` each item with `earlier_ids` that gets no entry: `reason` `oth
 
 Write `{{output_path}}` as one JSON object on one line:
 
-`{"findings": [{"key": "thread:123", "id": "M-1", "state": "declined", "severity": "Major", "text": "...", "recommendation": "...", "reason": "...", "context": "..."}, {"key": "review:456", "id": "M-3", "state": "open", "severity": "Major", "text": "...", "location": "a.py:1"}], "skipped": [{"key": "thread:789", "reason": "other_kind"}, {"key": "thread:790", "reason": "no_problem", "why": "..."}]}`
+`{"findings": [{"key": "thread:123", "id": "M-1", "state": "declined", "severity": "Major", "text": "...", "recommendation": "...", "reason": "...", "context": "..."}, {"key": "review:456", "id": "M-3", "state": "open", "severity": "Major", "text": "...", "location": "a.py:1"}, {"key": "thread:124", "id": "M-6", "state": "open", "severity": "Major", "text": "...", "recommendation": "...", "redesign": true}], "skipped": [{"key": "thread:789", "reason": "other_kind"}, {"key": "thread:790", "reason": "no_problem", "why": "..."}]}`
 
 Return value: `{"path": "{{output_path}}", "template_id": "<template_id from this template>"}`

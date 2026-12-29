@@ -30,7 +30,7 @@ When a `gh-review.py` command exits non-zero and neither this rule nor the SKILL
 
 Write and edit a `.jsonl` file so that each line is one complete JSON object, writing a line break inside a string as `\n`. A file that holds one object, such as `wording-{n}.jsonl`, is that one line.
 
-`draft.jsonl`, `replies.jsonl`, `comments.jsonl`, and `fix-commits.jsonl` hold records. Their first line is the metadata line, `{"type": "meta", ...}`, with the file's fields other than its records; each line after it is one record, whose `type` names its kind. Read such a file to its end, in parts when Read reports it too large.
+`draft.jsonl`, `replies.jsonl`, `comments.jsonl`, `fix-commits.jsonl`, and `divergences.jsonl` hold records. Their first line is the metadata line, `{"type": "meta", ...}`, with the file's fields other than its records; each line after it is one record, whose `type` names its kind. Read such a file to its end, in parts when Read reports it too large.
 
 ## Finding IDs
 
