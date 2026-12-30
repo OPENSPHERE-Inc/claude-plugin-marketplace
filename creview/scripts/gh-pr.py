@@ -47,15 +47,15 @@ An in-place working tree with uncommitted changes to tracked files (outside
 
 checkout: adds a detached worktree under .claude/worktrees/ of the main working
 tree, or of the current one when scratch-guard.py --main-root finds no main one
-(a symlinked .claude or .claude/worktrees is an error), checks the PR head out
-in it with git hooks and the configured filter drivers disabled, Git LFS
-smudging skipped, and symbolic links checked out as plain files marked
-skip-worktree (so that git under core.symlinks=true sees no type change in
-them), confirms its HEAD is the head fetch recorded, and prints a JSON object
-with main_root and worktree_path. Without --trust, the checkout leaves out every
-file and directory named like one of AGENT_FILES, in any letter case and at any
-depth, and fails when the file system still resolves one of those names in a
-directory of the worktree.
+(a .claude or .claude/worktrees that is a symlink or an NTFS junction is an
+error), checks the PR head out in it with git hooks and the configured filter
+drivers disabled, Git LFS smudging skipped, and symbolic links checked out as
+plain files marked skip-worktree (so that git under core.symlinks=true sees no
+type change in them), confirms its HEAD is the head fetch recorded, and prints
+a JSON object with main_root and worktree_path. Without --trust, the checkout
+leaves out every file and directory named like one of AGENT_FILES, in any
+letter case and at any depth, and fails when the file system still resolves one
+of those names in a directory of the worktree.
 A failed checkout removes the worktree it added.
 
 doc-checkout: reads the header bullets of a review document (the lines before
@@ -219,11 +219,16 @@ def run(cmd, cwd=None, env=None, ok=(0,), input=None, text=True):
     return proc.stdout
 
 
-def main_working_tree():
+def scratch_guard():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib", "scratch-guard.py")
     spec = importlib.util.spec_from_file_location("scratch_guard", path)
     guard = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(guard)
+    return guard
+
+
+def main_working_tree():
+    guard = scratch_guard()
     try:
         return guard.main_root()
     except guard.GitError as e:
@@ -819,11 +824,11 @@ def attach_branch(path, branch, head_sha, env):
 
 
 def worktrees_dir(main_root):
-    # git would add a worktree at a symlink's target, outside the repository.
+    # git would add a worktree at a link's target, outside the repository.
+    guard = scratch_guard()
     for path in (f"{main_root}/.claude", f"{main_root}/.claude/worktrees"):
-        if os.path.islink(path):
-            raise Error(f"{path} is a symlink: .claude, .claude/tmp, and .claude/worktrees "
-                        "must not be symlinks")
+        if guard.is_link(path):
+            raise Error(f"{path} is a symlink or junction: {guard.SYMLINK_RULE}")
     return f"{main_root}/.claude/worktrees"
 
 

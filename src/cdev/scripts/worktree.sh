@@ -8,7 +8,8 @@
 #   from the HEAD of the current working tree. <main_root> is the root of the main
 #   working tree, also from a linked worktree, as lib/scratch-guard.py --main-root
 #   prints it. Prints three lines: main_root=<main_root>, worktree_path=<path>,
-#   branch=<branch>. A symlinked .claude or .claude/worktrees there is an error.
+#   branch=<branch>. A .claude or .claude/worktrees there that is a symlink or
+#   an NTFS junction is an error.
 # remove: removes a worktree that has no uncommitted changes; the branch is kept.
 #   A dirty worktree is left in place and the script exits non-zero.
 #   Gitignored files do not count as changes and are deleted with the worktree.
@@ -28,11 +29,12 @@ case "${MODE}" in
             exit 1
         fi
         MAIN_ROOT="$(python3 "${SCRIPT_DIR}/lib/scratch-guard.py" --main-root)"
-        # git would add the worktree at a symlink's target, outside the repository.
+        # git would add the worktree at a link's target, outside the repository.
+        # In Git Bash, -L is also true for an NTFS junction.
         for LINK in "${MAIN_ROOT}/.claude" "${MAIN_ROOT}/.claude/worktrees"; do
             if [[ -L "${LINK}" ]]; then
-                echo "Error: ${LINK} is a symlink: .claude, .claude/tmp, and" \
-                    ".claude/worktrees must not be symlinks" >&2
+                echo "Error: ${LINK} is a symlink or junction: .claude, .claude/tmp, and" \
+                    ".claude/worktrees must not be symlinks or junctions" >&2
                 exit 1
             fi
         done

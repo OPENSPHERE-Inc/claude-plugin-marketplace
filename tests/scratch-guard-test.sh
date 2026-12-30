@@ -26,6 +26,21 @@ check() { # <name> <expected-rc> <actual-rc>
         fail=1
     fi
 }
+# Creates a link to an existing directory, given as an absolute path. Returns non-zero, leaving
+# nothing at <link>, where this kind of link cannot be created. Remove a link with rm <link>,
+# without a trailing slash.
+make_link() { # <symlink|junction> <target-dir> <link>
+    case "$1" in
+        symlink) MSYS=winsymlinks:nativestrict ln -s "$2" "$3" ;;
+        junction)
+            python3 -c 'import sys, _winapi; _winapi.CreateJunction(sys.argv[1], sys.argv[2])' \
+                "$2" "$3"
+            ;;
+    esac 2>/dev/null
+    [[ -L "$3" ]] && return 0
+    rmdir "$3" 2>/dev/null
+    return 1
+}
 
 # --- the shared copies must stay byte-identical -------------------------------
 same() {
@@ -848,27 +863,61 @@ else
     note "SKIP: symlink escape cases (real symlinks unavailable on this platform)"
 fi
 
-# a symlinked .claude is rejected; skill leaders get this check before their mkdir -p by running
-# del-tmp.sh --dry, and worktree.sh and gh-pr.py check .claude/worktrees on their own
+# a linked .claude or .claude/tmp is rejected; skill leaders get this check before their mkdir -p
+# by running del-tmp.sh --dry, and worktree.sh and gh-pr.py check .claude/worktrees on their own
 LINKED="${SANDBOX}/linked-claude"
-mkdir -p "${LINKED}"
-MSYS=winsymlinks:nativestrict ln -s ../outside "${LINKED}/.claude" 2>/dev/null || true
-if [[ -L "${LINKED}/.claude" ]]; then
-    rc=0; (cd "${LINKED}" && run_guard -p .claude/tmp/new/x) >/dev/null 2>&1 || rc=$?
-    check "guard symlinked .claude with no .claude/tmp" 1 "${rc}"
-    rc=0; (cd "${LINKED}" && bash "${RM}" .claude/tmp/new) >/dev/null 2>&1 || rc=$?
-    check "del-tmp symlinked .claude with an uncreated target" 1 "${rc}"
-    rc=0; (cd "${LINKED}" && bash "${RM}" --dry .claude/tmp/new) >/dev/null 2>&1 || rc=$?
-    check "del-tmp --dry symlinked .claude" 1 "${rc}"
-    [[ ! -e "${SANDBOX}/outside/tmp" ]] \
-        || { note "FAIL: del-tmp created .claude/tmp through the symlink"; fail=1; }
-    mkdir -p "${SANDBOX}/outside/tmp"
-    rc=0; (cd "${LINKED}" && run_guard -w .claude/tmp/x) >/dev/null 2>&1 || rc=$?
-    check "guard symlinked .claude with .claude/tmp" 1 "${rc}"
-    rmdir "${SANDBOX}/outside/tmp"
-else
-    note "SKIP: symlinked .claude cases (real symlinks unavailable on this platform)"
-fi
+LINK_TARGET="${SANDBOX}/link-target"
+git init -q "${LINKED}" \
+    && git -C "${LINKED}" -c user.email=test@test -c user.name=test -c commit.gpgsign=false \
+        commit -q --allow-empty -m init \
+    || { note "FAIL: linked .claude repository setup"; fail=1; }
+rejects_link() { # <case> <command...>: run in LINKED, fails because of the link
+    local name="$1" err rc=0
+    shift
+    err="$(cd "${LINKED}" && "$@" 2>&1 >/dev/null)" || rc=$?
+    check "${name}" 1 "${rc}"
+    [[ "${err}" == *"must not be symlinks or junctions"* ]] \
+        || { note "FAIL: ${name} printed '${err}'"; fail=1; }
+}
+target_files() { (cd "${LINK_TARGET}" && find . | sort); }
+for kind in symlink junction; do
+    for link in .claude .claude/tmp; do
+        case="${link} a ${kind}"
+        rm -rf "${LINKED}/.claude" "${LINK_TARGET}"
+        mkdir "${LINK_TARGET}"
+        if [[ "${link}" == .claude ]]; then
+            target="${LINK_TARGET}"
+        else
+            mkdir "${LINKED}/.claude" "${LINK_TARGET}/tmp"
+            target="${LINK_TARGET}/tmp"
+        fi
+        if ! make_link "${kind}" "${target}" "${LINKED}/${link}"; then
+            note "SKIP: ${case} (cannot create it on this platform)"
+            continue
+        fi
+        if [[ "${link}" == .claude ]]; then
+            rejects_link "guard -p, ${case}, no .claude/tmp" run_guard -p .claude/tmp/new/x
+            rejects_link "del-tmp, ${case}, no .claude/tmp" bash "${RM}" .claude/tmp/new
+            rejects_link "del-tmp --dry, ${case}, no .claude/tmp" \
+                bash "${RM}" --dry .claude/tmp/new
+            [[ ! -e "${LINK_TARGET}/tmp" ]] \
+                || { note "FAIL: .claude/tmp was created with ${case}"; fail=1; }
+            mkdir -p "${LINK_TARGET}/tmp"
+        fi
+        : > "${LINK_TARGET}/tmp/keep"
+        before="$(target_files)"
+        rejects_link "guard -p existing file, ${case}" run_guard -p .claude/tmp/keep
+        rejects_link "guard -p missing parent, ${case}" run_guard -p .claude/tmp/new/x
+        rejects_link "guard -w, ${case}" run_guard -w .claude/tmp/x
+        rejects_link "del-tmp --dry, ${case}" bash "${RM}" --dry .claude/tmp/new
+        rejects_link "del-tmp, ${case}" bash "${RM}" .claude/tmp/keep
+        rejects_link "fetch-diff snapshot, ${case}" bash "${FD}" snapshot .claude/tmp/fd/out
+        rejects_link "creview fetch-diff, ${case}" bash "${CFD}" HEAD .claude/tmp/cfd/out
+        [[ "$(target_files)" == "${before}" ]] \
+            || { note "FAIL: the link target changed with ${case}"; fail=1; }
+        rm "${LINKED}/${link}"
+    done
+done
 
 # --- del-tmp.sh end-to-end --------------------------------------------------------
 mkdir -p .claude/tmp/e2e/dir
@@ -941,6 +990,28 @@ if [[ -L .claude/tmp/esc ]]; then
 else
     note "SKIP: fetch-diff symlinked OUT case (real symlinks unavailable on this platform)"
 fi
+for kind in symlink junction; do
+    mkdir "${SANDBOX}/outside/gone"
+    if ! make_link "${kind}" "${SANDBOX}/outside/gone" .claude/tmp/gone-link; then
+        rmdir "${SANDBOX}/outside/gone"
+        note "SKIP: dangling ${kind} cases (cannot create it on this platform)"
+        continue
+    fi
+    rmdir "${SANDBOX}/outside/gone"
+    for mode in -p -w; do
+        for path in gone-link/x gone-link/sub/x; do
+            rc=0; run_guard "${mode}" ".claude/tmp/${path}" >/dev/null 2>&1 || rc=$?
+            check "guard ${mode} ${path}, a dangling ${kind}" 1 "${rc}"
+        done
+    done
+    rc=0; run_guard -w .claude/tmp/gone-link >/dev/null 2>&1 || rc=$?
+    check "guard -w on a dangling ${kind}" 1 "${rc}"
+    rc=0; bash "${FD}" snapshot .claude/tmp/gone-link/sub/out 2>/dev/null || rc=$?
+    check "fetch-diff OUT under a dangling ${kind}" 1 "${rc}"
+    [[ ! -e "${SANDBOX}/outside/gone" ]] \
+        || { note "FAIL: fetch-diff created the target of a dangling ${kind}"; fail=1; }
+    rm .claude/tmp/gone-link
+done
 echo changed > tracked.txt
 rc=0; bash "${FD}" diff .claude/tmp/e2e/baseline .claude/tmp/e2e/changes.txt 2>/dev/null || rc=$?
 check "fetch-diff diff ok" 0 "${rc}"
@@ -1799,12 +1870,12 @@ main_tmp_dry "the main working tree without .claude" 0
 mkdir -p "${MR}/.claude/tmp/new"
 main_tmp_dry "the main working tree with .claude/tmp" 0
 rm -r "${MR}/.claude"
-refuses_symlinked_main() { # <symlinked path of the main working tree>
-    local before rc=0
+refuses_linked_main() { # <symlink|junction> <linked path of the main working tree>
+    local before rc=0 case="$2 a $1"
     before="$(ls -A "${SANDBOX}/outside")"
     (cd "${MR_LINKED}" && bash "${WT}" create feat/linked) >/dev/null 2>&1 || rc=$?
-    check "worktree create under a symlinked $1" 1 "${rc}"
-    (cd "${MR_LINKED}" && python3 -I -B - "${GHPR}" "$1" <<'PY') || fail=1
+    check "worktree create with ${case}" 1 "${rc}"
+    (cd "${MR_LINKED}" && python3 -I -B - "${GHPR}" "${case}" <<'PY') || fail=1
 import importlib.util
 import sys
 
@@ -1816,37 +1887,43 @@ for name, add in (("add_checkout", lambda: g.add_checkout(1, True, lambda path, 
                   ("branch_worktree", lambda: g.branch_worktree("HEAD"))):
     try:
         add()
-        print(f"FAIL: gh-pr.py {name} accepted a symlinked {sys.argv[2]}")
+        print(f"FAIL: gh-pr.py {name} accepted {sys.argv[2]}")
         failed = True
     except g.Error as e:
-        if "is a symlink" not in str(e):
-            print(f"FAIL: gh-pr.py {name} under a symlinked {sys.argv[2]}: {e}")
+        if ("is a symlink or junction: " not in str(e)
+                or "must not be symlinks or junctions" not in str(e)):
+            print(f"FAIL: gh-pr.py {name} with {sys.argv[2]}: {e}")
             failed = True
 sys.exit(1 if failed else 0)
 PY
     [[ "$(ls -A "${SANDBOX}/outside")" == "${before}" ]] \
-        || { note "FAIL: a worktree was added through a symlinked $1"; fail=1; }
+        || { note "FAIL: a worktree was added with ${case}"; fail=1; }
     git -C "${MR}" show-ref --verify --quiet refs/heads/feat/linked \
-        && { note "FAIL: worktree create left a branch under a symlinked $1"; fail=1; }
+        && { note "FAIL: worktree create left a branch with ${case}"; fail=1; }
     return 0
 }
-MSYS=winsymlinks:nativestrict ln -s ../outside "${MR}/.claude" 2>/dev/null || true
-if [[ -L "${MR}/.claude" ]]; then
-    main_tmp_dry "the main working tree's .claude a symlink" 1
-    refuses_symlinked_main .claude
+for kind in symlink junction; do
+    if ! make_link "${kind}" "${SANDBOX}/outside" "${MR}/.claude"; then
+        note "SKIP: the main working tree's .claude a ${kind} (cannot create it on this platform)"
+        continue
+    fi
+    main_tmp_dry "the main working tree's .claude a ${kind}" 1
+    refuses_linked_main "${kind}" .claude
     rm "${MR}/.claude"
     mkdir "${MR}/.claude"
-    MSYS=winsymlinks:nativestrict ln -s ../../outside "${MR}/.claude/worktrees"
-    refuses_symlinked_main .claude/worktrees
-    rm -r "${MR}/.claude"
-    # Nothing is written under the linked worktree's own .claude, so a symlink there is no error.
-    MSYS=winsymlinks:nativestrict ln -s ../outside "${MR_LINKED}/.claude"
-    rc=0; (cd "${MR_LINKED}" && bash "${WT}" create feat/own) >/dev/null 2>&1 || rc=$?
-    check "worktree create in a linked worktree whose own .claude is a symlink" 0 "${rc}"
+    make_link "${kind}" "${SANDBOX}/outside" "${MR}/.claude/worktrees" \
+        || { note "FAIL: cannot make .claude/worktrees a ${kind}"; fail=1; }
+    refuses_linked_main "${kind}" .claude/worktrees
+    rm "${MR}/.claude/worktrees"
+    # Nothing is written under the linked worktree's own .claude, so a link there is no error.
+    make_link "${kind}" "${SANDBOX}/outside" "${MR_LINKED}/.claude" \
+        || { note "FAIL: cannot make the linked worktree's .claude a ${kind}"; fail=1; }
+    rc=0; (cd "${MR_LINKED}" && bash "${WT}" create "feat/own-${kind}") >/dev/null 2>&1 || rc=$?
+    check "worktree create in a linked worktree whose own .claude is a ${kind}" 0 "${rc}"
     rm "${MR_LINKED}/.claude"
-else
-    note "SKIP: the main working tree's symlinked .claude cases (symlink creation failed)"
-fi
+    mr_git "${MR}" worktree remove -f "${MR_TOP}/.claude/worktrees/feat-own-${kind}"
+    rm -rf "${MR}/.claude"
+done
 
 # --- compile-pr-comments.py --------------------------------------------------------
 python3 -I -B - "${REPO_ROOT}/creview/scripts/compile-pr-comments.py" "${SANDBOX}" "${GHPR}" \
