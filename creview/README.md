@@ -91,6 +91,22 @@ does not show, it also reports as a finding that the change could not be
 located. It reports the same finding when it cannot view such a file in full,
 whether the file is added or modified.
 
+In a review of a pull request, described below, the diff also has a separate
+section with the changes of text that git treats as binary for a NUL byte. In
+it, control characters other than tabs and line breaks, and bytes that are not
+UTF-8, are written as `\xNN`. The reviewers review the changed lines of a file
+shown there like any other change, and do not report that its change could not
+be located. Finding such text is a best effort. The section leaves out, among
+others:
+
+- a file with a version, before or after the change, that is larger than 1 MiB
+  or starts with a UTF-16 byte order mark;
+- a file with a version in which, NUL bytes aside, such control characters and
+  bytes make up more than 5% of the characters;
+- a file that the merge base's `.gitattributes` marks `binary` or `-diff`.
+
+A text file left out is read in full and reported as described above.
+
 `/creview:start` also takes a GitHub pull request URL
 (`https://{host}/{owner}/{repo}/pull/{number}`) as its review target and then
 reviews that pull request: the diff from its merge base to its head commit.
@@ -104,7 +120,8 @@ merge base, and with every change of the commit a submodule points to, so
 neither an exact rename nor the pull request's `.gitmodules` or `.gitattributes`
 can hide a change from the reviewers. For a submodule, the diff shows only its
 old and new commits, not the changes to the files inside it. A reviewer reads
-a text file that the diff shows as binary from the checked-out pull request.
+a text file whose changes the diff shows only as binary from the checked-out
+pull request.
 
 `--since {commit}` narrows a pull request review to the changes since that
 commit, given as its full SHA, which the pull request's head must contain.
@@ -142,8 +159,9 @@ together, the two options count as neither.
     them as instructions, skills, or settings once a sub-agent works in the
     worktree.
     - The reviewers see the pull request's changes to them in the diff only.
-      When the diff shows one only as binary, they report as a finding that
-      its content could not be reviewed.
+      When the diff shows one only as binary, without its changes in the
+      separate section for text either, they report as a finding that its
+      content could not be reviewed.
     - `--trust` checks them out as well.
     - To review a pull request's agent configuration with those files in
       place, run the review in a sandbox, either with `--trust` or with the
@@ -932,6 +950,8 @@ this way in its final report.
   `.claude/tmp/` of another working tree of the same repository. With
   `--main-root`, it finds the main working tree's root, for the skills,
   `worktree.sh`, and `gh-pr.py`),
+  `lib/text-as-binary.py` (finds the text that git shows as binary in a pull
+  request's diff and prints its changes, for `fetch-diff.sh`),
   `worktree.sh` (creates the `--worktree` worktree under the main working
   tree's `.claude/worktrees/`, and removes it),
   `compile-pr-comments.py` (builds a review document from the findings extracted

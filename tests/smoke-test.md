@@ -31,6 +31,12 @@ marketplace and exercise the scenarios below.
 - `/creview:triage`, `respond`, and `resolve` on the review document of that pull request
   review, with HEAD elsewhere.
   They work in a worktree of the pull request.
+- `/creview:start` with the URL of a pull request that adds a NUL byte and a line with a bug to an
+  existing script, with HEAD elsewhere.
+  It needs an authenticated `gh`.
+  Check that:
+  - The review reports the bug as a finding at the line that holds it.
+  - No finding says that the script's change could not be located.
 - `/creview:triage` and `/creview:resolve` with a pull request URL.
   They compile a review document from its comments.
   `/creview:triage` leaves out threads resolved on GitHub, and `/creview:resolve` keeps them.
