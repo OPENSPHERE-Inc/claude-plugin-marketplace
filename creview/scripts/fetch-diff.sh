@@ -9,6 +9,7 @@
 #   === Changed Files (<from>..<to>) ===
 #   === Commit Log (<from>..<to>) ===
 #   === Commit Diff (<from>..<to>) ===
+#   === Text Shown as Binary (<from>..<to>) ===  (--pr and --pr-since only)
 #   === Staged Changes ===
 #   === Unstaged Changes ===
 #   === Untracked Files ===
@@ -22,6 +23,10 @@
 # from the merge base, so neither an exact rename, the pull request's
 # .gitmodules, nor its .gitattributes can hide a change. --pr requires Git 2.41
 # or later (--attr-source) and always fails on an older Git.
+#
+# Text Shown as Binary holds the changes of text that git shows as binary, such
+# as a script with a NUL byte. lib/text-as-binary.py finds it, as a best effort,
+# and holds the criteria.
 #
 # --pr-since is --pr for the changes <head> adds to <since>, an ancestor of it:
 # <from> is <since>. When the pull request merged its base since <since>, the
@@ -196,13 +201,12 @@ fi
 # options and disable external diff / textconv / color so user git config
 # cannot change the format (or run arbitrary commands). Paths are printed
 # unescaped, since reviewers Read the files by these paths.
-# FIXME: text git renders as binary (a NUL byte, or a binary / -diff attribute) shows no
-# changed lines, so a pull request can hide an edit in it. Diff such text with --text.
+REVIEW_DIFF=(git ${ATTR_SOURCE:+"--attr-source=${ATTR_SOURCE}"}
+    -c diff.noprefix=false -c diff.mnemonicPrefix=false -c core.quotePath=false
+    diff --no-ext-diff --no-textconv --no-color ${NO_RENAMES:+"${NO_RENAMES}"}
+    --submodule=short ${IGNORE_SUBMODULES:+"${IGNORE_SUBMODULES}"})
 review_diff() {
-    git ${ATTR_SOURCE:+"--attr-source=${ATTR_SOURCE}"} \
-        -c diff.noprefix=false -c diff.mnemonicPrefix=false -c core.quotePath=false \
-        diff --no-ext-diff --no-textconv --no-color ${NO_RENAMES:+"${NO_RENAMES}"} \
-        --submodule=short ${IGNORE_SUBMODULES:+"${IGNORE_SUBMODULES}"} "$@"
+    "${REVIEW_DIFF[@]}" "$@"
 }
 
 # git diff reports no untracked file in any of its modes. Register them in a
@@ -254,6 +258,16 @@ untracked_diff() (
     printf '=== Commit Diff (%s) ===\n' "${LABEL}"
     review_diff "${DIFF_FROM}..${TO}" --
     printf '\n'
+
+    if [[ "${PR_MODE}" -eq 1 ]]; then
+        printf '=== Text Shown as Binary (%s) ===\n' "${LABEL}"
+        printf '%s\n' \
+            '(Changes of files that the Commit Diff section shows as binary but that were judged' \
+            'to be text. Control characters and undecodable bytes are written as \xNN.)'
+        python3 -I "${SCRIPT_DIR}/lib/text-as-binary.py" \
+            "${ATTR_SOURCE}" "${DIFF_FROM}..${TO}" "${REVIEW_DIFF[@]}"
+        printf '\n'
+    fi
 
     if [[ "${RANGE_MODE}" -eq 0 ]]; then
         printf '=== Staged Changes ===\n'

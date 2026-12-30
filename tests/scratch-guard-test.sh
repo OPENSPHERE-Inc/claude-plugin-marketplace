@@ -48,6 +48,7 @@ same cdev/scripts/fetch-diff.sh src/cdev/scripts/fetch-diff.sh
 same cdev/scripts/restore.sh src/cdev/scripts/restore.sh
 same cdev/scripts/commit-plan.py src/cdev/scripts/commit-plan.py
 same creview/scripts/fetch-diff.sh src/creview/scripts/fetch-diff.sh
+same creview/scripts/lib/text-as-binary.py src/creview/scripts/lib/text-as-binary.py
 same creview/scripts/gh-pr.py src/creview/scripts/gh-pr.py
 same creview/scripts/compile-pr-comments.py src/creview/scripts/compile-pr-comments.py
 same cgh/scripts/gh-review.py src/cgh/scripts/gh-review.py
@@ -1217,6 +1218,7 @@ if [[ "${ATTR_SOURCE_OK}" -eq 1 ]]; then
         [[ ! -e "${PSD}/driver-ran" ]] && grep -qxF $'M\tp.bin' "${out}" \
             && grep -qxF 'Binary files a/p.bin and b/p.bin differ' "${out}" \
             && grep -qxF $'A\tk.txt' "${out}" && grep -qxF '+k1 pr' "${out}" \
+            && grep -qxF -- '-p\x00 base' "${out}" && grep -qxF -- '+p\x00 pr' "${out}" \
             && ! grep -qF 'q.bin' "${out}" \
             || { note "FAIL: creview fetch-diff --pr-since did not start a file merge-tree kept" \
                      "without conflict markers from the base's version (${v})"
@@ -1230,6 +1232,197 @@ if [[ "${ATTR_SOURCE_OK}" -eq 1 ]]; then
         "${PSD}/hook-ran" "${PSD}/fsmonitor-ran"
 else
     note "SKIP: creview fetch-diff --pr-since cases (git has no --attr-source)"
+fi
+
+# --- fetch-diff.sh (creview) --pr: text git shows as binary because of a NUL byte ----------
+PRT="${SANDBOX}/prtext"
+PRT_OUT="${PRT}/.claude/tmp"
+PRT_HELPER="${REPO_ROOT}/creview/scripts/lib/text-as-binary.py"
+# pr.txt holds a path that is not UTF-8, which BSD tools reject outside the C locale.
+prt_section() { # <output-name>: the Text Shown as Binary section
+    LC_ALL=C sed -n '/^=== Text Shown as Binary (/,$p' "${PRT_OUT}/$1"
+}
+prt_has() { # <fixed line of the section in pr.txt>
+    grep -qxF -- "$1" "${PRT_OUT}/section.txt" 2>/dev/null
+}
+# Tags: t-base, t-pr, and t-plain, which changes only a file without a NUL byte. fast-import
+# writes them without a checkout, since a file system can reject some of the paths.
+python3 -I -B - > "${PRT}.stream" <<'PY' || fail=1
+import struct
+import sys
+import zlib
+
+MIB = 1024 * 1024
+
+
+def png(gray):
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)
+    pixels = zlib.compress(bytes([0, gray]))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels)
+            + chunk(b"IEND", b""))
+
+
+def sized(first, size):
+    line = b"x" * 1023 + b"\n"
+    return (first + line * (size // len(line) + 1))[:size]
+
+
+base = {
+    b".gitattributes": b"g1.txt -diff\ndriver.txt diff=custom\nbindriver.txt diff=probe\n",
+    b"inject.txt": b"one\ntwo\n",
+    b"driver.txt": b"driver old\n",
+    b"bindriver.txt": b"bindriver old\n",
+    b"deleted.txt": b"deleted\0 line\n",
+    b"g[1].txt": b"glob old\n",
+    b"g1.txt": b"marked old\n",
+    b"byte.txt": b"byte old\n",
+    b"escape.txt": b"escape old\n",
+    b"image.png": png(0),
+    b"exact.txt": sized(b"exact old\n", MIB),
+    b"over.txt": sized(b"over old\n", MIB + 1),
+    b"control.txt": b"control old\n",
+    b"utf16.txt": b"\xff\xfe" + "utf16 old\n".encode("utf-16-le"),
+    b"swap": b"swap\0 file\n",
+    b"plain.txt": b"plain old\n",
+}
+pr = {
+    b".gitattributes": b"inject.txt -diff\n",
+    b"inject.txt": b"one\ntwo\0 payload\n",
+    b"driver.txt": b"driver\0 new\n",
+    b"bindriver.txt": b"bindriver\0 new\n",
+    b"deleted.txt": None,
+    b"added.txt": b"added\0 line\n",
+    b"g[1].txt": b"glob\0 new\n",
+    b"g1.txt": b"marked\0 new\n",
+    # 1 undecodable byte in 20 characters, not counting the NUL, is the share still accepted.
+    b"byte.txt": b"\0byte \xff" + b"b" * 13 + b"\n",
+    b"escape.txt": b"\0tab\there " + b"e" * 80 + b" \x1b[2K\r\x7f\xc2\x85\xe3\x81\x82 end\r\n",
+    b"image.png": png(255),
+    b"exact.txt": sized(b"exact\0 new\n", MIB),
+    b"over.txt": b"over\0 new\n",
+    b"control.txt": b"\0control\x01" + b"c" * 10 + b"\n",
+    b"utf16.txt": b"\xff\xfe" + "utf16 new\n".encode("utf-16-le"),
+    b"swap": None,
+    b"swap/inner.txt": b"swap\0 inner\n",
+    b"bad\xff.txt": b"bad\0 path\n",
+    b"/".join([b"long" * 50] * 21) + b".txt": b"long\0 path\n",
+}
+# More than 8,000 bytes of paths, so that one diff command cannot take them all.
+for i in range(60):
+    pr[b"many/%s-%02d.txt" % (b"m" * 180, i)] = b"many\0 %02d\n" % i
+plain = {b"plain.txt": b"plain new\n"}
+
+out = sys.stdout.buffer
+for number, (tag, files) in enumerate([(b"t-base", base), (b"t-pr", pr), (b"t-plain", plain)], 1):
+    out.write(b"commit refs/tags/%s\nmark :%d\n" % (tag, number))
+    out.write(b"committer test <test@test> %d +0000\ndata %d\n%s\n" % (number, len(tag), tag))
+    if number > 1:
+        out.write(b"from :%d\n" % (number - 1))
+    for path, content in files.items():
+        if content is None:
+            out.write(b"D %s\n" % path)
+        else:
+            out.write(b"M 100644 inline %s\ndata %d\n%s\n" % (path, len(content), content))
+    out.write(b"\n")
+PY
+mkdir -p "${PRT}/.probe-hooks" && git -C "${PRT}" init -q \
+    && git -C "${PRT}" fast-import --quiet < "${PRT}.stream" \
+    && git -C "${PRT}" read-tree t-base \
+    || { note "FAIL: creview fetch-diff --pr text repository setup"; fail=1; }
+if [[ "${ATTR_SOURCE_OK}" -eq 1 ]]; then
+    printf '#!/bin/sh\n: > "%s"\n' "${PRT}/fsmonitor-ran" > "${PRT}/.probe-hooks/fsmonitor" \
+        && chmod +x "${PRT}/.probe-hooks/fsmonitor" \
+        || { note "FAIL: creview fetch-diff --pr text hook probe setup"; fail=1; }
+    PRT_ENV=(GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=diff.probe.binary GIT_CONFIG_VALUE_0=true
+        GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=.probe-hooks/fsmonitor)
+    # git runs the hook only for an index that holds the fsmonitor extension.
+    env "${PRT_ENV[@]}" git -C "${PRT}" update-index --fsmonitor >/dev/null 2>&1
+    rm -f "${PRT}/fsmonitor-ran"
+    env "${PRT_ENV[@]}" git -C "${PRT}" check-attr --source=t-base diff inject.txt >/dev/null 2>&1
+    [[ -e "${PRT}/fsmonitor-ran" ]] \
+        || note "SKIP: creview fetch-diff --pr text fsmonitor check (git did not run the probe)"
+    rm -f "${PRT}/fsmonitor-ran"
+    rc=0; (cd "${PRT}" && env "${PRT_ENV[@]}" bash "${CFD}" --pr t-base t-pr .claude/tmp/pr.txt) \
+        2>/dev/null || rc=$?
+    check "creview fetch-diff --pr over text shown as binary" 0 "${rc}"
+    prt_section pr.txt > "${PRT_OUT}/section.txt" 2>/dev/null
+    prt_has '=== Text Shown as Binary (t-base..t-pr) ===' \
+        || { note "FAIL: creview fetch-diff --pr printed no Text Shown as Binary section"; fail=1; }
+    for line in '-two' '+two\x00 payload' '-driver old' '+driver\x00 new' '-bindriver old' \
+        '+bindriver\x00 new' '-deleted\x00 line' '+added\x00 line' '-glob old' '+glob\x00 new' \
+        '+\x00byte \xffbbbbbbbbbbbbb' '-exact old' '+exact\x00 new' '+swap\x00 inner'; do
+        prt_has "${line}" \
+            || { note "FAIL: creview fetch-diff --pr did not show the text line '${line}'"; fail=1; }
+    done
+    e80="$(printf 'e%.0s' {1..80})"
+    # The sed and grep of Git Bash drop the CR of a CRLF line, so tr stands an @ in for it.
+    LC_ALL=C tr '\r' '@' < "${PRT_OUT}/pr.txt" > "${PRT_OUT}/no-cr.txt" 2>/dev/null
+    LC_ALL=C grep -qxF -- \
+        $'+\\x00tab\there '"${e80}"$' \\x1b[2K\\x0d\\x7f\\xc2\\x85\xe3\x81\x82 end@' \
+        "${PRT_OUT}/no-cr.txt" 2>/dev/null \
+        || { note "FAIL: creview fetch-diff --pr did not escape control characters alone"; fail=1; }
+    for path in g1.txt image.png over.txt control.txt utf16.txt swap plain.txt .gitattributes; do
+        ! prt_has "diff --git a/${path} b/${path}" \
+            || { note "FAIL: creview fetch-diff --pr showed ${path} as text"; fail=1; }
+    done
+    ! grep -q '^diff --git .*\(bad\|long\)' "${PRT_OUT}/section.txt" \
+        || { note "FAIL: creview fetch-diff --pr showed a path it cannot pass to git"; fail=1; }
+    many="$(grep '^diff --git a/many/' "${PRT_OUT}/section.txt" 2>/dev/null)"
+    [[ "$(grep -c . <<< "${many}")" -eq 60 && "$(sort -u <<< "${many}" | grep -c .)" -eq 60 ]] \
+        || { note "FAIL: creview fetch-diff --pr did not show each of many paths once"; fail=1; }
+    LC_ALL=C tr -d '\0' < "${PRT_OUT}/pr.txt" 2>/dev/null | cmp -s - "${PRT_OUT}/pr.txt" \
+        || { note "FAIL: creview fetch-diff --pr wrote a NUL byte"; fail=1; }
+    LC_ALL=C sed '/^=== Text Shown as Binary (/,$d' "${PRT_OUT}/pr.txt" \
+        > "${PRT_OUT}/before.txt" 2>/dev/null
+    LC_ALL=C grep -qxF 'Binary files a/inject.txt and b/inject.txt differ' \
+        "${PRT_OUT}/before.txt" 2>/dev/null \
+        || { note "FAIL: creview fetch-diff --pr changed the Commit Diff section"; fail=1; }
+    [[ ! -e "${PRT}/fsmonitor-ran" ]] \
+        || { note "FAIL: creview fetch-diff --pr ran core.fsmonitor that a relative path names"
+             fail=1; }
+    rm -f "${PRT}/fsmonitor-ran"
+
+    rc=0; (cd "${PRT}" && bash "${CFD}" --pr t-pr t-plain .claude/tmp/plain.txt) 2>/dev/null \
+        || rc=$?
+    check "creview fetch-diff --pr with no text shown as binary" 0 "${rc}"
+    grep -qxF '=== Text Shown as Binary (t-pr..t-plain) ===' "${PRT_OUT}/plain.txt" 2>/dev/null \
+        && ! prt_section plain.txt | grep -q '^diff --git' \
+        || { note "FAIL: creview fetch-diff --pr with no such text: no section or a diff in it"
+             fail=1; }
+    rc=0; (cd "${PRT}" && bash "${CFD}" --range t-base t-pr .claude/tmp/range.txt) 2>/dev/null \
+        || rc=$?
+    check "creview fetch-diff --range over text shown as binary" 0 "${rc}"
+    [[ -s "${PRT_OUT}/range.txt" ]] \
+        && ! grep -q '^=== Text Shown as Binary' "${PRT_OUT}/range.txt" \
+        || { note "FAIL: creview fetch-diff --range printed a Text Shown as Binary section"
+             fail=1; }
+
+    # A failing helper must fail the script rather than leave a partial section unnoticed.
+    mkdir -p "${SANDBOX}/fd-copy/lib" && cp "${CFD}" "${SANDBOX}/fd-copy/" \
+        && cp "${REPO_ROOT}/creview/scripts/lib/scratch-guard.py" "${SANDBOX}/fd-copy/lib/" \
+        && printf 'raise SystemExit(1)\n' > "${SANDBOX}/fd-copy/lib/text-as-binary.py" \
+        || { note "FAIL: creview fetch-diff --pr failing helper setup"; fail=1; }
+    rc=0; (cd "${PRT}" && bash "${SANDBOX}/fd-copy/fetch-diff.sh" --pr t-base t-pr \
+        .claude/tmp/failed.txt) 2>/dev/null || rc=$?
+    check "creview fetch-diff --pr with a failing text-as-binary.py" 1 "${rc}"
+
+    if [[ "$(python3 -c 'import os; print(os.name)')" == nt ]]; then
+        cp "$(type -P true)" "${PRT}/git.exe"
+        rc=0
+        (cd "${PRT}" && env -u NoDefaultCurrentDirectoryInExePath python3 -I "${PRT_HELPER}" \
+            t-base t-base..t-pr git --attr-source=t-base diff --no-color --no-renames) \
+            > "${PRT_OUT}/planted.txt" 2>/dev/null || rc=$?
+        check "text-as-binary with a git.exe in the working directory" 0 "${rc}"
+        grep -qxF '+two\x00 payload' "${PRT_OUT}/planted.txt" \
+            || { note "FAIL: text-as-binary used a git.exe in the working directory"; fail=1; }
+        rm "${PRT}/git.exe"
+    fi
+else
+    note "SKIP: creview fetch-diff --pr text cases (git has no --attr-source)"
 fi
 
 # --- fetch-diff.sh (creview): a non-ASCII path is printed as it is, not octal-escaped -
