@@ -17,6 +17,7 @@ resolves inside .claude/tmp/ (an ancestor resolving outside exits 1, so a
 follow-up mkdir -p cannot escape). With -w the final component is
 resolved as well (following even a dangling symlink), so a symlinked entry
 cannot redirect a file write outside .claude/tmp/; use it for write targets.
+Both exit 1 when .claude or .claude/tmp is a symlink or an NTFS junction.
 
 With --main-root prints, spelled as git prints it, the root of the
 repository's main working tree, or the root of the current working tree when
@@ -31,7 +32,8 @@ import sys
 from pathlib import Path
 
 SCRATCH_ROOT = Path(".claude/tmp")
-SYMLINK_RULE = ".claude, .claude/tmp, and .claude/worktrees must not be symlinks"
+SYMLINK_RULE = (".claude, .claude/tmp, and .claude/worktrees "
+                "must not be symlinks or junctions")
 
 
 class GitError(Exception):
@@ -167,21 +169,36 @@ def locate(target, raw):
     return None, None
 
 
+def is_link(path):
+    # is_symlink() and os.path.islink() are false for an NTFS junction. os.readlink() raises
+    # ValueError on a Windows reparse point that is neither a symlink nor a junction.
+    try:
+        os.readlink(path)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def resolve(path):
+    # Path.resolve() of some Python 3.9 releases on Windows does not follow a dangling link.
+    return Path(os.path.realpath(path))
+
+
 def missing_parent_status(target, raw, scratch_root, scratch_real):
     # rc=3 lets the caller mkdir -p every missing component, so the deepest
-    # existing ancestor (following even a dangling symlink) must itself
+    # existing ancestor (following even a dangling link) must itself
     # resolve inside scratch_root, or a symlinked component could redirect
     # the mkdir outside. Ancestors at or above scratch_root are skipped:
     # scratch_real resolves through those same components, so they can
     # never appear to escape.
     ancestor = target.parent
-    while not (ancestor.exists() or ancestor.is_symlink()):
+    while not (ancestor.exists() or is_link(ancestor)):
         if ancestor == ancestor.parent:
             break
         ancestor = ancestor.parent
     if len(ancestor.parts) > len(scratch_root.parts):
         try:
-            resolved_ancestor = ancestor.resolve()
+            resolved_ancestor = resolve(ancestor)
         except OSError:
             return fail(f"cannot resolve the parent directory: {raw}")
         if not resolved_ancestor.is_relative_to(scratch_real):
@@ -208,16 +225,18 @@ def guard(mode, raw):
         target = base / target
 
     if mode is not None:
-        # Resolve physical (symlink-free) paths so a symlinked component
+        # Resolve physical (link-free) paths so a linked component
         # cannot escape scratch_root.
-        if scratch_root.is_symlink():
-            return fail(f"{SCRATCH_ROOT.as_posix()} itself is a symlink: {raw} ({SYMLINK_RULE})")
-        if scratch_root.parent.is_symlink():
-            return fail(f"{SCRATCH_ROOT.parent.as_posix()} is a symlink: {raw} ({SYMLINK_RULE})")
+        if is_link(scratch_root):
+            return fail(f"{SCRATCH_ROOT.as_posix()} itself is a symlink or junction: "
+                        f"{raw} ({SYMLINK_RULE})")
+        if is_link(scratch_root.parent):
+            return fail(f"{SCRATCH_ROOT.parent.as_posix()} is a symlink or junction: "
+                        f"{raw} ({SYMLINK_RULE})")
         try:
             # Non-strict: scratch_root may not exist yet (rc=3 lets the
             # caller create it).
-            scratch_real = scratch_root.resolve()
+            scratch_real = resolve(scratch_root)
         except OSError:
             return fail(f"cannot resolve {SCRATCH_ROOT.as_posix()}: {raw}")
         try:
@@ -232,7 +251,7 @@ def guard(mode, raw):
             return fail(f"resolved path escapes {SCRATCH_ROOT.as_posix()}/: {raw}")
         if mode == "-w":
             try:
-                resolved_target = target.resolve()
+                resolved_target = resolve(target)
             except OSError:
                 return fail(f"cannot resolve the write target: {raw}")
             if not resolved_target.is_relative_to(scratch_real):
