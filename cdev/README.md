@@ -148,8 +148,9 @@ scripts share, and finds the main working tree for the skills and `worktree.sh`.
 Git 2.25 or later; with an older Git, it commits in one commit and reports why.
 
 `.claude`, `.claude/tmp`, and `.claude/worktrees` in the main working tree must not be symbolic
-links, even ones pointing inside the project: the bundled scripts refuse them with an error. To
-share configuration across working trees, keep it in `~/.claude/` instead.
+links or, on Windows, NTFS junctions, even ones pointing inside the project: the bundled scripts
+refuse them with an error. To share configuration across working trees, keep it in `~/.claude/`
+instead.
 
 `/cdev:loop` has the requirements of both `/cdev:coding` and `/creview:rounds`; see
 [Requirements and cost](#requirements-and-cost).
@@ -212,9 +213,10 @@ path resolves against is described under
   cell for want of a writer, the departures of the code from the design or task that writers
   report, the step and reason when the run stopped early, and the worktree kept, if any. It is
   written as well when the run ends before the commit step, such as on an invalid option or an
-  unmet requirement. It is not written when `.claude` or `.claude/tmp` is a symbolic link, or
-  when the run stops because it cannot find the main working tree or cannot work with it from
-  a linked worktree (see [Starting in a linked worktree](#starting-in-a-linked-worktree)).
+  unmet requirement. It is not written when `.claude` or `.claude/tmp` is a symbolic link or an
+  NTFS junction, or when the run stops because it cannot find the main working tree or cannot
+  work with it from a linked worktree (see
+  [Starting in a linked worktree](#starting-in-a-linked-worktree)).
   - When the run writes no file, whether for one of those reasons, on an interruption, or on a
     failed write, a file already at the path stays and can be mistaken for this run's result.
     Pass a path where no file exists, or delete the file before the run, and treat a missing

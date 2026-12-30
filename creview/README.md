@@ -20,8 +20,9 @@ with an error. The root of a linked worktree works as well; see
 [Starting in a linked worktree](#starting-in-a-linked-worktree).
 
 `.claude`, `.claude/tmp`, and `.claude/worktrees` in the main working tree must not be symbolic
-links, even ones pointing inside the project: the bundled scripts refuse them with an error. To
-share configuration across working trees, keep it in `~/.claude/` instead.
+links or, on Windows, NTFS junctions, even ones pointing inside the project: the bundled scripts
+refuse them with an error. To share configuration across working trees, keep it in `~/.claude/`
+instead.
 
 `review-respond` was split into two skills. Run `/creview:triage <doc>`
 first; review the persisted decisions in the document; then run
@@ -754,7 +755,7 @@ The run writes the file whenever it gets past its checks that the session
 started at the repository root, that a session in a linked worktree can work
 with the main working tree (see
 [Starting in a linked worktree](#starting-in-a-linked-worktree)), and that
-`.claude` and `.claude/tmp` are not symbolic links, including when a phase
+`.claude` and `.claude/tmp` are not symbolic links or NTFS junctions, including when a phase
 stops on an error and when the run fails during initialization, such as when
 the worktree cannot be created, unless writing the file itself fails, which the
 completion report then states. A run

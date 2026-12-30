@@ -20,8 +20,9 @@ The plugin never approves, merges, pushes, or marks a thread resolved.
   [Starting in a linked worktree](../creview/README.md#starting-in-a-linked-worktree) in the
   creview README.
 - A main working tree whose `.claude`, `.claude/tmp`, and `.claude/worktrees` are not symbolic
-  links, even ones pointing inside the project: the bundled scripts refuse them with an error. To
-  share configuration across working trees, keep it in `~/.claude/` instead.
+  links or, on Windows, NTFS junctions, even ones pointing inside the project: the bundled scripts
+  refuse them with an error. To share configuration across working trees, keep it in `~/.claude/`
+  instead.
 
 ## Skills
 
