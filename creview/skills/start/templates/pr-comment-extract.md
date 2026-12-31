@@ -18,6 +18,7 @@ What counts as a finding:
 
 - A thread of `review_comment` lines (a first comment with its replies), or a passage of a review or issue comment, that points out a problem in the pull request's code or asks for a change to it. Split a passage that holds several into several findings. Replies whose first comment is missing from the batch make one thread per `in_reply_to`.
 - Approvals, thanks, questions that state no problem, CI and bot status reports, change summaries, and commands addressed to a bot are not findings.
+- A passage of a review or issue comment that only reports the state of a finding raised in another comment, such as resolved or still open, is not a finding of its own; a different problem it points out, such as one the fix introduced, is.
 - A reply saying the problem is fixed, invalid, or deferred is an unverified claim: keep the finding and state the claim in it. Leave a finding out only when the author who raised it withdraws it.
 - Merge findings at the same location with the same intent, listing every author.
 
