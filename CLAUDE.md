@@ -279,7 +279,7 @@ These hold across skills; a change that breaks one breaks a workflow silently.
     one kind of record carries `type` as its first key, named in singular snake_case after
     the list it forms, such as `review_comment`. A record file with one kind of record and
     no metadata line, such as `events.jsonl`, carries no `type`.
-  - The file's spec states its shape: the docstring of the script that writes it, or the
+  - The file's spec states its shape: a docstring of the script that writes it, or the
     prompt that tells an agent to write it.
   - Readers split lines on `\n` alone, removing one trailing `\r`, never with
     `str.splitlines()`, which also splits on U+2028, U+2029, and U+0085. A script writes
