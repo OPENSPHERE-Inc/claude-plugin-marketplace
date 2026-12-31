@@ -569,6 +569,16 @@ try:
     with open(os.path.join(out, "pr-context.jsonl"), "rb") as f:
         expect("pr-context.jsonl holds no raw line separator",
                [c for c in SEPARATORS if c.encode("utf-8") in f.read()], [])
+
+    hidden = "<!-- " + "h" * g.BODY_CHARS + " -->"
+    g.view_pr = lambda url, fields="": ("github.com", "o/r", 3, fetch_url, {
+        "headRefOid": A, "baseRefOid": fetch_base, "title": "T<!-- a -->",
+        "body": hidden + "seen `<!-- code -->`", "statusCheckRollup": [],
+    })
+    _, _, out = fetch("fetch-hidden", fetched)
+    meta = context_of(out)[0]
+    expect("pr-context.jsonl holds the title and body without their HTML comments",
+           (meta["title"], meta["body"]), ("T", "seen `<!-- code -->`"))
 finally:
     for name, value in saved.items():
         setattr(g, name, value)

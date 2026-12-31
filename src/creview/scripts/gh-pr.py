@@ -34,8 +34,9 @@ JSON object with U+2028, U+2029, and U+0085 escaped:
                    PR removes), whether its review was dismissed, and, when
                    known, whether its thread is resolved; with --skip-resolved,
                    the batches leave out the threads known to be resolved
-Both files hold every comment with its HTML comments removed, and leave out a
-review body with nothing else in it.
+The title, the description, and every comment these files hold have been through
+without_comments, a best-effort removal of HTML comments; a review body it leaves
+empty is left out.
 It prints a JSON object whose in_place is true when HEAD of the current working
 tree is the PR head, whose comment_batches is the number of batches, whose
 comments_omitted is true when more comments exist than MAX_PAGES pages hold, whose
@@ -162,14 +163,14 @@ RECORD_TYPES = {"issue_comments": "issue_comment", "reviews": "review",
 # json.dumps leaves these raw under ensure_ascii=False, and str.splitlines() splits a line at
 # each of them.
 LINE_SEPARATORS = {ord(c): f"\\u{ord(c):04x}" for c in "\u2028\u2029\u0085"}
-# GitHub hides comments outside code: <!--> and <!---> are whole comments; a comment that starts a
-# line crosses blank lines and, never closed, hides the rest; one opened mid-line ends at a blank
-# line. Scanning from the left keeps code from hiding what a comment opened first, and a comment
-# from hiding code; a code span ends at a blank line.
+# A fixed approximation, not GitHub's rendering. A comment is <!--> or <!---> alone, one that starts
+# a line, which crosses blank lines and, never closed, runs to the end, or one opened mid-line and
+# closed before a blank line. A code span closes before a blank line or a list item. The scan goes
+# from the left, so of code and a comment, the one that starts first wins.
 HTML_COMMENT_RE = re.compile(
     r"(?P<code>^ {0,3}(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?"
     r"(?:^ {0,3}(?P=fence)[`~]*[ \t]*\r?$|\Z)"
-    r"|(?<![`\\])(?P<span>`+)(?!`)(?:(?!\n[ \t]*\r?\n).)+?(?<!`)(?P=span)(?!`))"
+    r"|(?<![`\\])(?P<span>`+)(?!`)(?:(?!\n[ \t]*\r?\n|\n {0,3}[-+*][ \t]).)+?(?<!`)(?P=span)(?!`))"
     r"|^ {0,3}<!--(?:-?>|.*?-->|.*\Z)"
     r"|<!--(?:-?>|(?:(?!\n[ \t]*\r?\n).)*?-->)",
     re.S | re.M,
@@ -374,6 +375,7 @@ def resolved_threads(host, repo, number):
 
 
 def without_comments(text):
+    """The text with HTML comments removed, including those the removal itself would form."""
     while True:
         stripped = HTML_COMMENT_RE.sub(lambda m: m.group("code") or "", text)
         if stripped == text:
@@ -580,7 +582,8 @@ def cmd_fetch(pr_url, out_dir, *options):
     })
     conversation = capped_conversation(comments)
     write_records(os.path.join(out_dir, "pr-context.jsonl"), [
-        {"type": "meta", "title": pr["title"], "body": clip(pr["body"], BODY_CHARS),
+        {"type": "meta", "title": without_comments(pr["title"] or ""),
+         "body": clip(without_comments(pr["body"] or ""), BODY_CHARS),
          "conversation_omitted": conversation["omitted"]},
         *({"type": "check", **check}
           for check in ci_checks(pr["statusCheckRollup"], host, job_repos)),
