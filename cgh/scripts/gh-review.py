@@ -499,7 +499,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       id number state title body headRefOid headRefName baseRefOid mergeable
-      author { login }
+      author { __typename login }
       assignees(first: 100) { nodes { login } }
       headRepository { nameWithOwner }
     }
@@ -824,9 +824,13 @@ def view_pr(pr, require_open=True):
     return view
 
 
-def participants(view):
+def participants(pr, view):
+    author = view.get("author") or {}
+    if author.get("__typename") == "Bot":
+        # GraphQL spells a bot author's login unlike REST, which the comments' authors come from.
+        author = rest_get(pr, f"repos/{pr.repo}/pulls/{pr.number}").get("user") or {}
     assignees = (view.get("assignees") or {}).get("nodes") or []
-    return {"viewer": view["viewer"], "author": (view.get("author") or {}).get("login"),
+    return {"viewer": view["viewer"], "author": author.get("login"),
             "assignees": [a["login"] for a in assignees]}
 
 
@@ -1460,7 +1464,7 @@ def reply_shown(reply):
 def cmd_collect(pr_url, tmp_dir, kind):
     pr = checked_pr(pr_url)
     earlier, _ = known_ids(tmp_dir)
-    people = participants(view_pr(pr, require_open=False))
+    people = participants(pr, view_pr(pr, require_open=False))
     items, outside, marks = posted_items(pr, people["viewer"], earlier)
     directory = os.path.join(tmp_dir, "posted")
     os.makedirs(directory, exist_ok=True)
@@ -3538,7 +3542,7 @@ def cmd_raised(pr_url, tmp_dir, discussion=False):
     os.makedirs(directory, exist_ok=True)
     shared, conversation_path = {}, None
     if discussion:
-        shared = participants(view_pr(pr, require_open=False))
+        shared = participants(pr, view_pr(pr, require_open=False))
         outside = [r for r in reviews if r.get("id") not in dismissed] + issue_comments
         spoken_outside = [spoken(c, shared["viewer"]) for c in outside]
         conversation_path = os.path.join(directory, "conversation.jsonl")
@@ -3646,7 +3650,8 @@ def cmd_discussions(pr_url, tmp_dir):
 
 
 def cmd_participants(pr_url):
-    return participants(view_pr(checked_pr(pr_url), require_open=False))
+    pr = checked_pr(pr_url)
+    return participants(pr, view_pr(pr, require_open=False))
 
 
 def cmd_fixes(pr_url, tmp_dir, document):

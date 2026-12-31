@@ -1425,6 +1425,14 @@ class Prior(PriorBase):
         self.fake(author="pal")
         self.assertEqual(mod.cmd_participants(URL)["assignees"], [])
 
+    def test_participants_spells_a_bot_author_as_its_comments_do(self):
+        gh = self.fake(assignees=("Copilot",))
+        gh.view["data"]["repository"]["pullRequest"]["author"] = {
+            "__typename": "Bot", "login": "copilot-swe-agent"}
+        gh.objects["repos/acme/app/pulls/7"] = {"user": {"login": "Copilot"}}
+        self.assertEqual(mod.cmd_participants(URL),
+                         {"viewer": "me", "author": "Copilot", "assignees": ["Copilot"]})
+
     def test_recovers_finding_and_writes_a_document_creview_can_read(self):
         gh = self.fake()
         self.local(gh)
