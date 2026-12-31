@@ -496,6 +496,12 @@ The state lives on the pull request, so a later run needs nothing from an earlie
 - Where a finding stands is judged from the conversation and the code, since people and AI work
   on a pull request with or without these skills. A reply by hand counts as much as one from a
   skill.
+- Whether an earlier gate finding blocks is read only from what `/cgh:gate` posted: the finding's
+  heading, in its own comment or in the body of the gate review, and the finding's line among the
+  earlier findings in the body of a later gate review.
+  - A `blocking` or `non-blocking` heading or line that you write or quote anywhere else, such as in
+    a reply or an issue comment, changes nothing. Change the judgment at the preview of `/cgh:gate`.
+  - When you edit one of those places in a gate review by hand, the edited text is what is read.
 - Comments carry no hidden markers, since nothing guarantees that one survives, stays unedited,
   or is not forged on a pull request worked on by several people and AI. The scripts remove HTML
   comments from everyone's comments on a best-effort basis, and sub-agents judge from the text that
