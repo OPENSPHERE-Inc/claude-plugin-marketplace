@@ -284,6 +284,13 @@ scratch repository: they post to GitHub under your account.
   - The bug the sentence reports is one finding of its own. Its ID is in no comment on the pull
     request, and so is not the ID of the bug left unfixed.
   - The bug left unfixed is not in the review document, since its thread is resolved.
+
+  Then post by hand a comment in the pull request's conversation, outside threads, that opens with
+  the ID that document gives the bug the sentence reports, as a heading such as `**Major M-4**:`,
+  and says in a few words which problem it answers and that it will be fixed. Run `/cgh:respond`
+  again and decline the fixes.
+  Check that:
+  - The bug the sentence reports is still one finding of its own, with the ID the comment shows.
 - `/cgh:resolve` on a pull request on which you posted by hand one Comment review with no inline
   comments, whose body reports two bugs, each with its file and line, both fixed and pushed since.
   At its preview, ask to keep back the reply on one of them, then post.
