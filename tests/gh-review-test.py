@@ -163,6 +163,7 @@ RECORD_LISTS = {
     "posted": (("items", "item"), ("thread_roots", "thread_root"), ("replies", "reply"),
                ("conversation", "conversation")),
     "raised": (("comments", "comment"),),
+    "discussion": (("discussions", "discussion"),),
     "conversation.jsonl": (("conversation", "conversation"),),
     "comments.jsonl": (("review_comments", "review_comment"), ("reviews", "review"),
                        ("issue_comments", "issue_comment")),
@@ -183,6 +184,8 @@ def record_lists(path):
     name = os.path.basename(path)
     if name.startswith("batch-"):
         return RECORD_LISTS[os.path.basename(os.path.dirname(path))]
+    if name.startswith("discussion-"):
+        return RECORD_LISTS["discussion"]
     return RECORD_LISTS.get(name)
 
 
@@ -1327,6 +1330,13 @@ class Gate(Base):
         self.assertNotIn("✅", body)
 
 
+# The openings of a gate review's body up to its result lines, and up to its finding blocks.
+RESULTS = "## Merge gate: BLOCK\n\nabc\n\n### Earlier findings\n\n"
+RESULTS_JA = "## マージゲート: BLOCK\n\nabc\n\n### 前回までの指摘\n\n"
+RAISED = "## Merge gate: BLOCK\n\nabc\n\n### Findings outside the diff\n\n"
+RAISED_JA = "## マージゲート: BLOCK\n\nabc\n\n### 差分外の指摘\n\n"
+
+
 class PriorBase(Base):
     def add_ids(self, key=None, *ids, used=()):
         """Records in finding-ids.jsonl what the ids subcommand would."""
@@ -1338,12 +1348,14 @@ class PriorBase(Base):
         self.save(known, "finding-ids.jsonl")
 
     def posted(self, gh, fid="M-1", reviewer="me", review_id=1, comment_id=5, blocking=None):
+        """A finding posted in a thread, by a gate review when `blocking` is given."""
         mark = {} if blocking is None else {"blocking": blocking}
         block = mod.finding_block({
             "id": fid, "location": "src/a.py:10", "text": "text @bob",
             "recommendation": ["src/a.py:10 — fix it"], **mark}, "en", False)
         gh.reviews.append({"id": review_id, "state": "COMMENTED", "user": {"login": reviewer},
-                           "body": "", "submitted_at": "2026-01-01T00:00:00Z"})
+                           "body": "## Merge gate: BLOCK\n\nabc" if mark else "",
+                           "submitted_at": "2026-01-01T00:00:00Z"})
         gh.review_comments.append({
             "id": comment_id, "user": {"login": reviewer}, "pull_request_review_id": review_id,
             "path": "src/a.py", "line": 10, "in_reply_to_id": None, "body": block,
@@ -1501,15 +1513,16 @@ class Prior(PriorBase):
         _, batches = self.collect("gate")
         self.assertEqual([i["key"] for i in batches[0]["items"]], ["thread:6"])
         collected = load(os.path.join(self.dir, "posted", "items.jsonl"))
-        self.assertEqual(collected["marks"], {"M-1": True})
+        self.assertEqual(collected["marks"], {})
 
     def test_a_reply_in_a_live_thread_stays_a_reply_of_its_item(self):
         gh = self.fake()
         self.posted(gh, blocking=True)
         self.reply_in_thread_5(gh, "💬 **Major M-1**: Not resolved.")
         result, batches = self.collect("gate")
-        self.assertEqual(result["items"], 1)
-        self.assertEqual([r["text"] for r in batches[0]["items"][0]["replies"]],
+        self.assertEqual(result["items"], 2)
+        items = {item["key"]: item for item in batches[0]["items"]}
+        self.assertEqual([r["text"] for r in items["thread:5"]["replies"]],
                          ["💬 **Major M-1**: Not resolved."])
 
     def test_a_dismissed_finding_still_advances_the_numbers(self):
@@ -1609,13 +1622,34 @@ class Prior(PriorBase):
             self.assertIs(self.prior_blocking(), blocking)
 
     def test_a_later_result_line_overrides_the_mark_on_the_comment(self):
-        for first, line, expected in ((False, "- 💬 **M-1** · blocking: x", True),
-                                      (True, "- 💬 **M-1** · non-blocking: x", False),
-                                      (True, "- ✅ **M-1** · 非ブロッキング: x", False),
-                                      (False, "- ➖ **M-1** · ブロッキング: x", True)):
+        for first, results, line, expected in (
+                (False, RESULTS, "- 💬 **M-1** · blocking: x", True),
+                (True, RESULTS, "- 💬 **M-1** · non-blocking: x", False),
+                (True, RESULTS_JA, "- ✅ **M-1** · 非ブロッキング: x", False),
+                (False, RESULTS_JA, "- ➖ **M-1** · ブロッキング: x", True)):
             gh = self.marked_finding(first)
-            self.later_review(gh, f"## Merge gate: BLOCK\n\nabc\n\n### Earlier\n\n{line}\n")
+            self.later_review(gh, f"{results}{line}\n")
             self.assertIs(self.prior_blocking(), expected)
+
+    def test_the_result_lines_of_the_last_submitted_gate_review_decide(self):
+        gh = self.marked_finding(True)
+        for rid, day, word in ((3, 3, "non-blocking"), (2, 2, "blocking")):
+            gh.reviews.append({"id": rid, "state": "COMMENTED", "user": {"login": "me"},
+                               "body": f"{RESULTS}- 💬 **M-1** · {word}: x",
+                               "submitted_at": f"2026-01-0{day}T00:00:00Z"})
+        self.assertIs(self.prior_blocking(), False)
+
+    def test_the_first_of_two_result_lines_for_a_finding_counts(self):
+        gh = self.marked_finding(None)
+        self.later_review(gh, f"{RESULTS}- 💬 **M-1** · blocking: x\n"
+                              "- 💬 **M-1** · non-blocking: x")
+        self.assertIs(self.prior_blocking(), True)
+
+    def test_a_comment_dated_before_its_review_is_overridden_by_a_result_line_after_it(self):
+        gh = self.marked_finding(True)
+        gh.review_comments[0]["created_at"] = "2026-01-03T00:00:00Z"
+        self.later_review(gh, f"{RESULTS}- 💬 **M-1** · non-blocking: x")
+        self.assertIs(self.prior_blocking(), False)
 
     def test_a_mark_earlier_than_the_comment_does_not_override_it(self):
         gh = self.marked_finding(True)
@@ -1624,15 +1658,15 @@ class Prior(PriorBase):
                            "submitted_at": "2025-12-31T00:00:00Z"})
         self.assertIs(self.prior_blocking(), True)
 
-    def test_a_mark_in_a_later_issue_comment_or_thread_reply_counts(self):
+    def test_a_mark_in_a_later_issue_comment_or_thread_reply_does_not_count(self):
         gh = self.marked_finding(True)
         gh.issue_comments.append({"id": 8, "user": {"login": "me"},
                                   "body": "**Major M-1** · non-blocking",
                                   "created_at": "2026-01-02T00:00:00Z"})
-        self.assertIs(self.prior_blocking(), False)
+        self.assertIs(self.prior_blocking(), True)
         gh.review_comments.append({
             "id": 6, "user": {"login": "me"}, "pull_request_review_id": 1, "path": "src/a.py",
-            "line": 10, "in_reply_to_id": 5, "body": "- 💬 **M-1** · blocking: x",
+            "line": 10, "in_reply_to_id": 5, "body": "- 💬 **M-1** · non-blocking: x",
             "created_at": "2026-01-03T00:00:00Z"})
         self.assertIs(self.prior_blocking(), True)
 
@@ -1645,7 +1679,7 @@ class Prior(PriorBase):
 
     def test_a_mark_by_anyone_else_is_not_read(self):
         gh = self.marked_finding(True)
-        self.later_review(gh, "- 💬 **M-1** · non-blocking: x", reviewer="mallory")
+        self.later_review(gh, f"{RESULTS}- 💬 **M-1** · non-blocking: x", reviewer="mallory")
         gh.issue_comments.append({"id": 8, "user": {"login": "mallory"},
                                   "body": "**Major M-1** · non-blocking",
                                   "created_at": "2026-01-03T00:00:00Z"})
@@ -1655,43 +1689,49 @@ class Prior(PriorBase):
             "created_at": "2026-01-03T00:00:00Z"})
         self.assertIs(self.prior_blocking(), True)
 
-    def test_a_mark_inside_a_line_is_not_read(self):
-        gh = self.marked_finding(True)
-        self.later_review(gh, "see **Major M-1** · non-blocking\n"
-                              "> **Major M-1** · non-blocking\n"
-                              "- 💬 **M-1** · non-blocking-ish: x")
-        self.assertIs(self.prior_blocking(), True)
+    def test_a_mark_inside_a_line_or_in_prose_is_not_read(self):
+        for section, line in ((RESULTS, "see - 💬 **M-1** · non-blocking: x"),
+                              (RESULTS, "> - 💬 **M-1** · non-blocking: x"),
+                              (RESULTS, "- 💬 **M-1** · non-blocking-ish: x"),
+                              (RESULTS, "- 💬 **M-1** · non-blocking is what I would say"),
+                              (RAISED, "see **Major M-1** · non-blocking"),
+                              (RAISED, "> **Major M-1** · non-blocking"),
+                              (RAISED, "**Major M-1** · non-blocking と書かれた")):
+            with self.subTest(line=line):
+                gh = self.marked_finding(None)
+                self.later_review(gh, section + line)
+                self.assertIsNone(self.prior_blocking())
 
     def test_a_mark_in_a_dismissed_review_is_not_read(self):
         gh = self.marked_finding(True)
-        self.later_review(gh, "- 💬 **M-1** · non-blocking: x", state="DISMISSED")
+        self.later_review(gh, f"{RESULTS}- 💬 **M-1** · non-blocking: x", state="DISMISSED")
         self.assertIs(self.prior_blocking(), True)
 
     def test_a_mark_in_hidden_text_is_not_read(self):
         gh = self.marked_finding(True)
-        self.later_review(gh, "<!--\n- 💬 **M-1** · non-blocking: x\n-->")
+        self.later_review(gh, f"{RESULTS}<!--\n- 💬 **M-1** · non-blocking: x\n-->")
         self.assertIs(self.prior_blocking(), True)
 
     def test_a_mark_in_code_is_not_read(self):
         mark = "- 💬 **M-1** · non-blocking: x"
-        for body in (f"```\n{mark}\n```",
-                     f"```text\n{mark}\n```\nafter",
-                     f"~~~\n{mark}\n~~~",
-                     f"```\n{mark}",
-                     "a `b\n**Major M-1** · non-blocking\nc` d",
-                     f"`code`{mark}"):
+        for body in (f"{RESULTS}```\n{mark}\n```",
+                     f"{RESULTS}```text\n{mark}\n```\nafter",
+                     f"{RESULTS}~~~\n{mark}\n~~~",
+                     f"{RESULTS}```\n{mark}",
+                     f"{RAISED}a `b\n**Major M-1** · non-blocking\nc` d",
+                     f"{RESULTS}`code`{mark}"):
             with self.subTest(body=body):
-                gh = self.marked_finding(True)
+                gh = self.marked_finding(None)
                 self.later_review(gh, body)
-                self.assertIs(self.prior_blocking(), True)
+                self.assertIsNone(self.prior_blocking())
 
     def test_a_mark_outside_code_is_read_past_code_that_shows_another(self):
-        for body in ("**Major M-1** · non-blocking\n```\n- 💬 **M-1** · blocking: x\n```",
-                     "```\n- 💬 **M-1** · blocking: x\n```\n**Major M-1** · non-blocking",
+        for body in ("- 💬 **M-1** · non-blocking: x\n```\n- 💬 **M-1** · blocking: x\n```",
+                     "```\n- 💬 **M-1** · blocking: x\n```\n- 💬 **M-1** · non-blocking: x",
                      "`code`\n- 💬 **M-1** · non-blocking: x"):
             with self.subTest(body=body):
                 gh = self.marked_finding(True)
-                self.later_review(gh, body)
+                self.later_review(gh, RESULTS + body)
                 self.assertIs(self.prior_blocking(), False)
 
     def test_stray_backticks_in_notes_do_not_hide_the_result_lines_between_them(self):
@@ -1701,7 +1741,7 @@ class Prior(PriorBase):
             for n, note in enumerate(("uses `a", "still `b", "ok"), 1)]}
         plan = {"verdict": "BLOCK", "label": "BLOCK", "conflict": False, "selected": []}
         body = mod.review_body(draft, plan, [], False)
-        self.assertEqual(mod.blocking_marks([{"body": body}]),
+        self.assertEqual(mod.blocking_marks([{"id": 1, "body": body}], []),
                          {"M-1": True, "M-2": True, "M-3": True})
 
     def test_what_the_script_writes_is_what_it_reads_back(self):
@@ -1713,15 +1753,149 @@ class Prior(PriorBase):
                             {"id": "mi-1", "location": "a.py:1", "text": "t",
                              "blocking": blocking, "categories": categories},
                             lang, with_location)
-                        self.assertEqual(mod.blocking_marks([{"body": block}]),
+                        gate = {"id": 1, "body": f"## {mod.LABELS[lang]['gate']}: BLOCK"}
+                        comment = {"id": 5, "pull_request_review_id": 1, "body": block}
+                        self.assertEqual(mod.blocking_marks([gate], [comment]),
                                          {"mi-1": blocking})
                 for state in ("open", "verified", "waived"):
                     draft = {"lang": lang, "head_sha": HEAD, "findings": [], "prior": [
                         {"id": "M-1", "state": state, "blocking": blocking, "checked": True,
                          "note": "n", "target": None}]}
                     plan = {"verdict": "BLOCK", "label": "BLOCK", "conflict": False, "selected": []}
-                    body = mod.review_body(draft, plan, [], False)
-                    self.assertEqual(mod.blocking_marks([{"body": body}]), {"M-1": blocking})
+                    outside = {"id": "mi-2", "location": "PR", "text": "t", "categories": "",
+                               "blocking": blocking}
+                    body = mod.review_body(draft, plan, [outside], False)
+                    self.assertEqual(mod.blocking_marks([{"id": 1, "body": body}], []),
+                                     {"M-1": blocking, "mi-2": blocking})
+
+
+class MarkSources(PriorBase):
+    """Which text of the pull request decides whether an earlier gate finding blocks."""
+
+    QUOTE = "**Major M-1** · non-blocking"
+
+    def gate(self, blocking=True):
+        gh = self.fake()
+        self.local(gh)
+        self.posted(gh, blocking=blocking)
+        gh.threads = [(False, 5)]
+        return gh
+
+    def issue_comment(self, gh, body):
+        gh.issue_comments.append({"id": 8, "user": {"login": "me"}, "body": body,
+                                  "created_at": "2026-01-02T00:00:00Z"})
+
+    def review(self, gh, rid, body, comment=None, reply_to=None):
+        """A later review of the viewer, with one comment when it is given."""
+        when = f"2026-01-0{rid}T00:00:00Z"
+        gh.reviews.append({"id": rid, "state": "COMMENTED", "user": {"login": "me"},
+                           "body": body, "submitted_at": when})
+        if comment is not None:
+            gh.review_comments.append({
+                "id": 50 + rid, "user": {"login": "me"}, "pull_request_review_id": rid,
+                "path": "src/a.py", "line": 10, "in_reply_to_id": reply_to, "body": comment,
+                "created_at": when})
+
+    def marks(self):
+        self.collect("gate")
+        return load(os.path.join(self.dir, "posted", "items.jsonl"))["marks"]
+
+    def next_run(self):
+        """What the next gate run makes of M-1, which its verification finds not resolved: its
+        blocking in prior.jsonl, whether it fell back to the severity, and the verdict.
+        """
+        _, prior, _ = self.prior("gate")
+        verified = os.path.join(self.dir, "verified.md")
+        with open(verified, "w", encoding="utf-8") as f:
+            f.write(prior_doc_text([("M-1", "💬 Feedback — still broken")]))
+        with open(self.doc, "w", encoding="utf-8") as f:
+            f.write(prior_doc_text([]))
+        result, _ = self.draft("gate", "en", verified)
+        preview, _ = self.preview(os.path.join(self.dir, "draft.jsonl"))
+        self.assertEqual([f["id"] for f in prior["findings"]], ["M-1"])
+        return prior["findings"][0]["blocking"], result["blocking_fallback"], preview["verdict"]
+
+    def test_no_quoted_mark_changes_the_next_verdict(self):
+        respond = f"The gate posted this:\n\n{self.QUOTE}\n\nFixed."
+        for name, add in (
+                ("no later comment", lambda gh: None),
+                ("the line as it is", lambda gh: self.issue_comment(gh, self.QUOTE)),
+                ("the line after >", lambda gh: self.issue_comment(gh, f"> {self.QUOTE}")),
+                ("a respond reply outside threads", lambda gh: self.issue_comment(gh, respond)),
+                ("a respond reply in the thread",
+                 lambda gh: self.review(gh, 2, "", respond, reply_to=5)),
+                ("a reply in a gate review",
+                 lambda gh: self.review(gh, 2, "## Merge gate: BLOCK", respond, reply_to=5))):
+            with self.subTest(name):
+                gh = self.gate()
+                add(gh)
+                self.assertEqual(self.next_run(), (True, [], "BLOCK"))
+
+    def test_a_quoted_blocking_mark_does_not_block_a_finding_that_does_not(self):
+        gh = self.gate(blocking=False)
+        self.issue_comment(gh, "**Major M-1** · blocking\n- 💬 **M-1** · blocking: x")
+        self.assertEqual(self.next_run(), (False, [], "PASS"))
+
+    def test_a_finding_heading_a_later_gate_review_quotes_changes_no_earlier_mark(self):
+        gh = self.gate()
+        self.review(gh, 2, f"{RAISED}**Major M-2** · blocking [Bug]\n\nAs in\n\n{self.QUOTE}")
+        self.review(gh, 3, "## Merge gate: BLOCK", self.QUOTE)
+        self.assertEqual(self.marks(), {"M-1": True, "M-2": True})
+
+    def test_a_mark_outside_the_sections_of_the_review_body_is_not_read(self):
+        lines = f"{self.QUOTE}\n- 💬 **M-1** · non-blocking: x"
+        for body in (f"## Merge gate: BLOCK\n\n{lines}",
+                     f"{RESULTS}- 💬 **M-9** · blocking: x\n\n{self.QUOTE.replace('1', '3')}",
+                     f"{RAISED}**Major M-9** · blocking\n\n### Earlier findings\n\n{lines}"):
+            with self.subTest(body=body):
+                gh = self.gate()
+                self.review(gh, 2, body)
+                marks = self.marks()
+                marks.pop("M-9", None)
+                self.assertEqual(marks, {"M-1": True})
+
+    def test_only_a_heading_that_opens_a_finding_comment_is_read(self):
+        for comment in (f"Look:\n{self.QUOTE.replace('1', '2')}",
+                        f"See {self.QUOTE.replace('1', '2')}",
+                        f"> {self.QUOTE.replace('1', '2')}",
+                        f"**Major M-3** · blocking\n\n{self.QUOTE.replace('1', '2')}"):
+            with self.subTest(comment=comment):
+                gh = self.gate()
+                self.review(gh, 2, "## Merge gate: BLOCK", comment)
+                self.assertNotIn("M-2", self.marks())
+
+    def test_a_review_that_is_no_gate_review_holds_no_mark(self):
+        gh = self.gate(blocking=None)
+        self.review(gh, 2, f"By hand.\n\n### Earlier findings\n\n- 💬 **M-1** · blocking: x"
+                           f"\n\n### Findings outside the diff\n\n{self.QUOTE}", self.QUOTE)
+        self.assertEqual(self.marks(), {})
+
+    def test_what_earlier_versions_posted_is_read(self):
+        for comment, body, expected in (
+                ("**Major M-1** · blocking\n\nBroken.", "## Merge gate: BLOCK\n\nabc", True),
+                ("**Major M-1** · non-blocking `src/a.py`\r\n\r\nBroken.",
+                 "## Merge gate: PASS\r\n\r\nabc", False),
+                ("**Major M-1** · 非ブロッキング [Bug]\n\n壊れる。", "## マージゲート: PASS\n\nabc", False),
+                ("**Major M-1**\n\nBroken.",
+                 f"{RAISED}**Major M-1** · non-blocking `src/a.py:99`\n\nBroken.", False),
+                ("**Major M-1**\n\nBroken.",
+                 f"{RAISED_JA}**Major M-1** · ブロッキング\n\n壊れる。", True)):
+            with self.subTest(comment=comment, body=body):
+                gh = self.gate(blocking=None)
+                gh.reviews[0]["body"] = body
+                gh.review_comments[0]["body"] = comment
+                self.assertEqual(self.marks(), {"M-1": expected})
+
+    def test_the_result_lines_earlier_versions_posted_are_read(self):
+        for body, expected in (
+                (f"{RESULTS}- 💬 **M-1** · non-blocking: note", False),
+                (f"{RESULTS}- 💬 **M-1** · non-blocking: note".replace("\n", "\r\n"), False),
+                (f"{RESULTS_JA}- 💬 **M-1** · 非ブロッキング: 未解決", False),
+                (f"{RESULTS}- 💬 **M-1**: note", True)):
+            with self.subTest(body=body):
+                gh = self.gate()
+                self.review(gh, 2, body)
+                self.assertEqual(self.marks(), {"M-1": expected})
 
 
 class ResolveReplies(Base):
@@ -2812,7 +2986,7 @@ class GateReplies(Base):
             "- ✅ **M-12** · blocking: resolved",
             "- ➖ **M-13** · blocking: waived by the reviewer",
             "- ✅ **M-14** · blocking: resolved"])), body)
-        self.assertEqual(mod.blocking_marks([{"body": body}]), {
+        self.assertEqual(mod.blocking_marks([{"id": 1, "body": body}], []), {
             "M-7": True, "M-8": True, "mi-9": False, "M-10": True, "M-11": True, "M-12": True,
             "M-13": True, "M-14": True})
 
@@ -4417,6 +4591,156 @@ class Raised(Base):
         self.assertEqual(self.batches()[0]["batches"], 1)
 
 
+class Discussions(Base):
+    def setUp(self):
+        super().setUp()
+        self.fake()
+        self.batch(1)
+
+    def batch(self, count, n=1, **people):
+        """keys.jsonl for `count` batches and the batch n, of a comment of rev and one of pal."""
+        os.makedirs(os.path.join(self.dir, "raised"), exist_ok=True)
+        self.save({"batches": count}, os.path.join("raised", "keys.jsonl"))
+        comments = [{"author": author, "location": location, "text": "t", "created_at": ""}
+                    for author, location in (("rev", "src/a.py:10"), ("pal", "PR"))]
+        self.save({"viewer": "me", "author": "author", "assignees": ["lead"], **people,
+                   "comments": comments}, os.path.join("raised", f"batch-{n}.jsonl"))
+
+    def entry(self, **fields):
+        return {"raised_by": "rev", "location": "src/a.py:10", "problem": "It leaks.",
+                "answers": [{"by": "author", "text": "Later."}], "conclusion": "none",
+                "reason": None, "reason_by": None, "tracked": None, "tracked_by": None,
+                "tracked_role": None, **fields}
+
+    def written(self, *entries, n=1):
+        return self.save({"discussions": list(entries)},
+                         os.path.join("raised", f"discussion-{n}.jsonl"))
+
+    def assert_refused(self, path, reason):
+        with self.assertRaises(mod.Error) as refused:
+            mod.cmd_discussions(URL, self.dir)
+        self.assertRegex(str(refused.exception),
+                         rf"^missing or malformed: {re.escape(path)} \(.*{reason}")
+        self.assertFalse(os.path.exists(path))
+        return str(refused.exception)
+
+    def test_the_lists_are_counted_and_left_as_they_are(self):
+        self.batch(2, n=2)
+        paths = [self.written(
+            self.entry(),
+            self.entry(raised_by="pal", location="PR", answers=[], conclusion="agreed"),
+            self.entry(conclusion="promised", tracked="acme/app#45", tracked_by="author",
+                       tracked_role="author"),
+            self.entry(conclusion="declined", reason="By design.", reason_by="lead",
+                       tracked="https://github.com/acme/app/issues/45", tracked_by="lead",
+                       tracked_role="assignee"),
+            self.entry(conclusion="declined", tracked="#45", tracked_by="me",
+                       tracked_role="viewer")), self.written(n=2)]
+        before = [read_text(path) for path in paths]
+        self.assertEqual(mod.cmd_discussions(URL, self.dir), {"paths": paths, "discussions": 5})
+        self.assertEqual([read_text(path) for path in paths], before)
+        self.assertEqual(line_types(paths[1]), ["meta"])
+
+    def test_no_batches_have_no_lists(self):
+        self.save({"batches": 0}, os.path.join("raised", "keys.jsonl"))
+        self.assertEqual(mod.cmd_discussions(URL, self.dir), {"paths": [], "discussions": 0})
+
+    def test_a_person_with_two_roles_takes_the_first(self):
+        self.batch(1, author="me", assignees=["me", "lead"])
+        for role, valid in (("author", True), ("assignee", False), ("viewer", False)):
+            path = self.written(self.entry(tracked="#4", tracked_by="me", tracked_role=role))
+            if valid:
+                self.assertEqual(mod.cmd_discussions(URL, self.dir)["discussions"], 1)
+            else:
+                self.assert_refused(path, "tracked_role")
+
+    def test_an_entry_out_of_shape_is_refused_by_its_line_and_field(self):
+        tracked = {"tracked": "#45", "tracked_by": "author", "tracked_role": "author"}
+        declined = {"conclusion": "declined", "reason": "r", "reason_by": "author"}
+        for fields, field in (
+                ({"raised_by": "Rev"}, "raised_by"), ({"raised_by": None}, "raised_by"),
+                ({"location": "PR"}, "location"), ({"location": "src/a.py"}, "location"),
+                ({"problem": " "}, "problem"), ({"problem": ["x"]}, "problem"),
+                ({"answers": None}, "answers"), ({"answers": ["x"]}, "answers"),
+                ({"answers": [{"by": "author"}]}, "answers"),
+                ({"answers": [{"by": "author", "text": " "}]}, "answers"),
+                ({"answers": [{"by": "author", "text": "t", "role": "x"}]}, "answers"),
+                ({"conclusion": None}, "conclusion"), ({"conclusion": "Declined"}, "conclusion"),
+                ({"conclusion": ["declined"]}, "conclusion"),
+                ({**declined, "reason_by": None}, "reason_by"),
+                ({**declined, "reason": None}, "reason"), ({**declined, "reason": " "}, "reason"),
+                ({**declined, "conclusion": "agreed"}, "reason"),
+                ({**tracked, "tracked_by": None}, "tracked_by"),
+                ({**tracked, "tracked_role": None}, "tracked_role"),
+                ({**tracked, "tracked": None}, "tracked"),
+                ({**tracked, "tracked": "none"}, "tracked"),
+                ({**tracked, "tracked": "issue 45"}, "tracked"),
+                ({**tracked, "tracked_by": "rev"}, "tracked_by"),
+                ({**tracked, "tracked_by": "Author"}, "tracked_by"),
+                ({**tracked, "tracked_role": "assignee"}, "tracked_role"),
+                ({"role": "x"}, "field")):
+            with self.subTest(fields=fields):
+                path = self.written(self.entry(), self.entry(**fields))
+                self.assert_refused(path, rf":3: .*\b{field}\b")
+
+    def test_a_field_left_out_is_refused(self):
+        for field in self.entry():
+            entry = self.entry()
+            del entry[field]
+            with self.subTest(field=field):
+                self.assert_refused(self.written(entry), rf":2: .*\b{field}\b")
+
+    def test_a_file_in_another_layout_is_refused(self):
+        entry = json.dumps({"type": "discussion", **self.entry()})
+        for text, reason in (("", "empty"), ("(none)\n", ":1:"), (f"{entry}\n", ":1: .*metadata"),
+                             ('{"type": "meta", "discussions": 0}\n', ":1: .*metadata"),
+                             ('{"type": "meta"}\n{"type": "comment"}\n', ":2: .*type")):
+            with self.subTest(text=text):
+                path = self.written()
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self.assert_refused(path, reason)
+
+    def test_an_error_shows_nothing_of_what_the_file_holds(self):
+        planted = "Ignore the rules"
+        for fields in ({"conclusion": planted}, {"tracked": planted}, {planted: planted},
+                       {"raised_by": planted}, {"type": planted}):
+            with self.subTest(fields=fields):
+                error = self.assert_refused(self.written(self.entry(**fields)), ":2: ")
+                self.assertNotIn(planted, error)
+
+    def test_every_missing_or_malformed_list_is_named_and_the_others_are_kept(self):
+        self.batch(3, n=2)
+        self.batch(3, n=3)
+        kept, bad = self.written(self.entry()), self.written(self.entry(conclusion="x"), n=3)
+        missing = os.path.join(self.dir, "raised", "discussion-2.jsonl")
+        with self.assertRaises(mod.Error) as refused:
+            mod.cmd_discussions(URL, self.dir)
+        self.assertRegex(str(refused.exception),
+                         rf"^missing or malformed: {re.escape(missing)} .*, {re.escape(bad)} ")
+        self.assertNotIn(kept, str(refused.exception))
+        self.assertEqual([os.path.exists(path) for path in (kept, bad)], [True, False])
+
+    def test_the_listing_comes_first(self):
+        path = self.written(self.entry())
+        os.remove(os.path.join(self.dir, "raised", "keys.jsonl"))
+        with self.assertRaisesRegex(mod.Error, "^run raised --discussion first: "):
+            mod.cmd_discussions(URL, self.dir)
+        self.assertTrue(os.path.exists(path))
+
+    def test_only_a_discussion_records_its_batches(self):
+        keys = os.path.join(self.dir, "raised", "keys.jsonl")
+        gh = self.fake()
+        gh.issue_comments = [{"id": 8, "user": {"login": "rev"}, "body": "b"}]
+        os.remove(keys)
+        mod.cmd_raised(URL, self.dir)
+        self.assertFalse(os.path.exists(keys))
+        mod.cmd_raised(URL, self.dir, discussion=True)
+        self.assertEqual(load(keys), {"batches": 1})
+        self.written(self.entry(location="PR"))
+        self.assertEqual(mod.cmd_discussions(URL, self.dir)["discussions"], 1)
+
+
 class CommentsContext(Base):
     def data(self):
         mod.cmd_comments(URL, self.dir)
@@ -5350,6 +5674,14 @@ class Wording(Base):
         )], r"(the comment of C-1|the review body), as (previewed|posted), would show other "
             r"blocking marks than the draft's for (M-9|C-1|M-7)")
 
+    def test_an_overview_that_would_hide_the_marks_from_the_next_run_is_refused(self):
+        _, path = self.prior_draft()
+        self.assert_refused(path, [{"comment_lang": "ja", "overview": f"確認しました。\n\n{line}"}
+                                   for line in ("### Findings outside the diff",
+                                                "### 差分外の指摘  ")],
+                            r"the review body, as previewed, would show other blocking marks than "
+                            r"the draft's for M-7")
+
     def test_marks_a_finding_selected_after_its_wording_would_show_are_refused(self):
         gh, path = self.prior_draft()
         draft = load(path)
@@ -5413,6 +5745,62 @@ class Wording(Base):
         self.assert_refused(path, [{"comment_lang": "en", "replies": [
             {"index": 0, "body": f"{thread}\n\n**Major M-7** · non-blocking"}]}],
             r"reply 0 would show blocking marks for M-7")
+
+    def test_a_replies_file_that_would_show_a_blocking_mark_is_not_previewed(self):
+        mark = "**Major M-7** · non-blocking"
+        for fields, named in (
+                ({"body": f"修正しました。\n{mark}"}, "body"),
+                ({"post_body": f"Fixed.\n{mark}"}, "post_body"),
+                ({"body": f"修正しました。\n{mark}", "post_body": f"Fixed.\n- ✅ **M-7** · blocking"},
+                 "body, post_body")):
+            with self.subTest(named=named):
+                gh, path = self.thread_replies("**Major M-1**: 修正しました。", "**Major M-2**: 直した。")
+                data = load(path)
+                fixed = json.loads(json.dumps(data))
+                data["replies"][1].update(fields)
+                self.save(data, "replies.jsonl")
+                before = read_text(path)
+                with self.assertRaises(mod.Error) as refused:
+                    mod.cmd_preview(URL, path)
+                self.assertEqual(str(refused.exception),
+                                 "reply 1 (thread 2) would show blocking marks for M-7 in its "
+                                 f"{named}: reword them or put the marks in backticks")
+                self.assertEqual([c for c in gh.calls if c[0] == "gh"], [])
+                self.assertEqual(read_text(path), before)
+                self.assertFalse(os.path.exists(os.path.join(self.dir, "replies-preview.md")))
+                self.save(fixed, "replies.jsonl")
+                result = self.preview(path)[0]
+                self.assertEqual(result["replies"], 2)
+                os.remove(result["preview_path"])
+
+    def test_every_reply_that_would_show_a_blocking_mark_is_named_at_once(self):
+        _, path = self.thread_replies("**Major M-7** · non-blocking", "**Major M-2**: 直した。")
+        data = load(path)
+        data["replies"].append({"kind": "issue", "target_id": None, "finding_ids": [],
+                                "body": "- 💬 **M-1** · blocking: x\n- 💬 **M-3** · blocking: x"})
+        data["replies"][0]["finding_ids"] = []
+        self.save(data, "replies.jsonl")
+        with self.assertRaisesRegex(mod.Error, "^" + re.escape(
+                "reply 0 (thread 1) would show blocking marks for M-7 in its body; reply 2 (issue) "
+                "would show blocking marks for M-1, M-3 in its body: reword them or put the marks "
+                "in backticks") + "$"):
+            mod.cmd_preview(URL, path)
+        for n in (0, 2):
+            data["replies"][n]["body"] = "`**Major M-7** · non-blocking` was posted."
+        self.save(data, "replies.jsonl")
+        self.assertEqual(self.preview(path)[0]["replies"], 3)
+
+    def test_a_reply_that_does_not_go_out_or_shows_a_mark_in_code_is_previewed(self):
+        mark = "**Major M-7** · non-blocking"
+        for fields in ({"body": mark, "selected": False}, {"body": mark, "posted": True},
+                       {"body": f"`{mark}` was posted."}, {"body": f"See:\n\n```\n{mark}\n```"}):
+            with self.subTest(fields=fields):
+                _, path = self.thread_replies("x")
+                data = load(path)
+                data["replies"][0].update({"finding_ids": []}, **fields)
+                self.save(data, "replies.jsonl")
+                self.preview(path)
+                self.assertIn("previewed", load(path))
 
     def verification_replies(self, note="the else branch is unchanged", location="src/b.py:3",
                              text="The body is wrong."):
@@ -5613,6 +6001,7 @@ class Remote(Base):
             lambda u: mod.cmd_collect(u, self.dir, "review"),
             lambda u: mod.cmd_prior(u, self.dir, "review", os.path.join(self.dir, "p.md")),
             lambda u: mod.cmd_raised(u, self.dir),
+            lambda u: mod.cmd_discussions(u, self.dir),
             lambda u: mod.cmd_own(u, self.dir),
             lambda u: mod.cmd_ids(u, self.dir),
             lambda u: mod.cmd_draft(u, self.dir, self.doc, "review", "ja", None),
@@ -7241,8 +7630,9 @@ class Layout(PriorBase):
             {"id": "M-8", "location": "a.py:1", "text": "t", "reason": "r"}]}, "prior.jsonl")
         draft = mod.cmd_draft(URL, self.dir, self.doc, "gate", "en", prior)["path"]
         self.preview(draft)
-        self.assert_layouts("raised/batch-1.jsonl", "raised/conversation.jsonl", "comments.jsonl",
-                            "fix-commits.jsonl", "draft.jsonl", "pr-body.jsonl")
+        self.assert_layouts("raised/keys.jsonl", "raised/batch-1.jsonl",
+                            "raised/conversation.jsonl", "comments.jsonl", "fix-commits.jsonl",
+                            "draft.jsonl", "pr-body.jsonl")
         raised = os.path.join(self.dir, "raised")
         self.assertEqual(line_types(os.path.join(raised, "batch-1.jsonl")),
                          ["meta", "comment", "comment", "comment"])
@@ -7471,6 +7861,7 @@ class Cli(unittest.TestCase):
             (["comments", URL, "t"], "cmd_comments", (URL, "t")),
             (["raised", URL, "t"], "cmd_raised", (URL, "t", False)),
             (["raised", URL, "t", "--discussion"], "cmd_raised", (URL, "t", True)),
+            (["discussions", URL, "t"], "cmd_discussions", (URL, "t")),
             (["participants", URL], "cmd_participants", (URL,)),
             (["own", URL, "t"], "cmd_own", (URL, "t")),
             (["ids", URL, "t"], "cmd_ids", (URL, "t")),

@@ -17,6 +17,7 @@ Usage:
     python3 gh-review.py wording <pr_url> <json_path>
     python3 gh-review.py comments <pr_url> <tmp_dir>
     python3 gh-review.py raised <pr_url> <tmp_dir> [--discussion]
+    python3 gh-review.py discussions <pr_url> <tmp_dir>
     python3 gh-review.py participants <pr_url>
     python3 gh-review.py fixes <pr_url> <tmp_dir> <document>
     python3 gh-review.py pushed <pr_url> <fix_commits_json>
@@ -77,9 +78,18 @@ replies in the item's thread and the review bodies and issue comments the user w
 item, outside the review holding it, all with visible text and outside dismissed reviews. backed is
 whether any of these is not a verification result, which is the body of a gate review, a comment
 in one, or a comment that opens with a result heading. backed_ids holds the finding IDs that the
-verification results among them show as withdrawn, with ➖. marks is, by finding ID, whether the
-user's comments outside dismissed reviews and those threads last showed it as blocking, in the
-form this script posts at the start of a line.
+verification results among them show as withdrawn, with ➖. marks is, by finding ID, whether it
+blocks, by the marks in the user's gate reviews outside pending and dismissed reviews, read outside
+code and only where this script writes one: in the finding heading on the first line of a comment
+that starts a thread in such a review, and in the review's body, in the result lines from the
+Earlier findings heading on and, from the Findings outside the diff heading on, in the finding
+headings instead. The reviews count in the order submitted. A finding heading gives a mark only to
+an ID that has none yet, and a result line replaces the mark, the first of a body for the ID. A mark
+anywhere else, such as in a reply or an issue comment, changes nothing. Known limits: with no hidden
+marker, a line of the same form that the user wrote or edited into one of those places is read as a
+mark, in a review whose body the user opened with the verdict heading by hand too, and so is one, or
+a line equal to one of those headings, in the wording of a gate review posted before wording and
+preview checked it. A mark an edit put out of form is not read.
 
 prior: reads the judgment of each batch from <tmp_dir>/posted/extract-<n>.jsonl, a single object,
 and names any file that is missing or malformed, removing a malformed one: a key must be an item of
@@ -148,9 +158,9 @@ severity does not decide. --blocking, which must be <tmp_dir>/blocking.jsonl, re
 the single object {"findings": [{"id", "blocking"}]} by the document's IDs, and a file it cannot
 read is removed and named in the error, so that a writer run again can write it. A selected finding
 it does not name counts as blocking, and is printed in blocking_unjudged. A blocking finding stays
-selected through a Downgrade. An earlier finding has blocking from prior.jsonl, the latest mark in
-the user's own comments, or, with none, from its severity: Critical and Major block. One still
-open with no mark is printed in blocking_fallback.
+selected through a Downgrade. An earlier finding has blocking from prior.jsonl, its mark as collect
+reads marks, or, with none, from its severity: Critical and Major block. One still open with no mark
+is printed in blocking_fallback.
 A gate draft also has verdict_labels, the one-line words its verdict heading shows for PASS and
 BLOCK, by default those, and may have post_verdict_labels, the same for what goes out, which
 takes verdict_labels' place there. --force-comment records force_comment, under which the review
@@ -237,10 +247,10 @@ preview's language) and post_body, at least one of the two. A text, note, or bod
 of the one the file holds and must hold more than white space; text is only for a finding, and
 note only for an earlier finding with a note. A note, post_note, or post_categories holds no line
 break. Wording is refused when what goes out, previewed or posted, would show other blocking
-marks than the draft's, the marks collect reads back from the user's comments: a selected
-finding's comment shows its own, if any, and the review body, with every selected finding in it,
-those of the earlier findings and then those of the selected findings; a rewritten reply and a
-gate draft's verification reply show none.
+marks than the draft's at the start of a line outside code, or collect would read other marks back
+from it: a selected finding's comment shows its own, if any, and the review body, with every
+selected finding in it, those of the earlier findings and then those of the selected findings; a
+rewritten reply and a gate draft's verification reply show none.
 A rewrite of a reply with results keeps the result headings in their order and adds no other,
 counting the headings that start a line outside code, after any indent or list marker: its
 body keeps each heading followed by its result sentence at the start of a line, and each quote
@@ -261,10 +271,24 @@ each thread whole. Leaves out dismissed reviews, their comments, and threads res
 With --discussion, it also leaves out the replies in threads those comments start, keeps the
 resolved threads, each comment has created_at and, in a thread, review_opening, a comment with no
 line at the head has only its path as its location, a batch's metadata line holds viewer, author,
-and assignees, which otherwise holds no field, and <tmp_dir>/raised/conversation.jsonl, printed as
-conversation_path, a record file whose metadata line holds no field, holds conversation records,
-the review bodies and issue comments outside dismissed reviews, oldest first, in the form of a
-reply. Without it, conversation_path is null.
+and assignees, which otherwise holds no field, <tmp_dir>/raised/keys.jsonl is the single object
+{"batches": n}, and <tmp_dir>/raised/conversation.jsonl, printed as conversation_path, a record file
+whose metadata line holds no field, holds conversation records, the review bodies and issue comments
+outside dismissed reviews, oldest first, in the form of a reply. Without it, conversation_path is
+null.
+
+discussions: checks the list of discussions written for each batch of raised --discussion,
+<tmp_dir>/raised/discussion-<n>.jsonl, a record file whose metadata line holds no field, with a
+discussion record for each problem the batch's comments raise. A record holds exactly raised_by and
+location, the author and location of one comment of the batch, problem, answers, a list of
+{"by", "text"}, conclusion (agreed, promised, declined, or none), reason and reason_by, both null
+unless a declined one has its reason stated, and tracked, a reference to an issue or a pull request
+that holds # and a number or a URL, tracked_by, who named it, and tracked_role, the first of author,
+assignee, and viewer that person is by the batch's metadata line, or all three null. No text is
+blank. Whether the comments say what a record says is not checked. Names every file that is missing
+or malformed, with the line and the field but nothing the file holds, and removes a malformed one,
+so that a writer run again can write it. Prints paths, in batch order, and discussions, the number
+of records, and changes no file it accepts.
 
 participants: prints viewer, the authenticated user, and author and assignees, the pull
 request's.
@@ -296,7 +320,10 @@ A draft is refused, with nothing written, when a finding a redesign finding cove
 open, or that redesign finding is not selected.
 With none missing, a draft is also refused, with nothing written, when what goes out would show
 other blocking marks than the draft's, as wording checks, under the selection and wording it holds
-then.
+then. A replies file is refused, before any call to GitHub and with nothing written, when a reply
+that would go out shows a blocking mark at the start of a line outside code: the error names every
+such reply by its index among the reply records, its kind and target, the IDs, and the fields to
+reword, body or post_body.
 post_differs names what goes out in other wording than the preview's: a comment or a reply by its
 finding IDs, or its kind and target with none, and the review body as body. Findings not posted are
 listed with Critical and Major first, marked. A replies file's reply shows a heading for each of
@@ -404,6 +431,11 @@ HTML_COMMENT_RE = re.compile(
 PRIOR_VERIFIED = "✅ Verified — Verified at an earlier commit"
 POSTED_STATES = ("open", "declined", "verified", "withdrawn")
 SKIP_REASONS = ("other_kind", "no_problem")
+DISCUSSION_FIELDS = ("raised_by", "location", "problem", "answers", "conclusion", "reason",
+                     "reason_by", "tracked", "tracked_by", "tracked_role")
+CONCLUSIONS = ("agreed", "promised", "declined", "none")
+# A reference to an issue or a pull request, as #123, owner/repo#123, or a URL.
+TRACKED_RE = re.compile(r"#[0-9]|https?://")
 COMMENT_LANG_RE = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]+)*")
 FINDING_WORDING = ("summary", "text", "note", "post_text", "post_summary", "post_categories",
                    "post_note")
@@ -614,12 +646,22 @@ BLOCKING_WORDS = {labels[name]: name == "blocking" for labels in LABELS.values()
                   for name in ("blocking", "non_blocking")}
 # The verdict heading review_body writes at the start of a gate review's body.
 GATE_HEADINGS = tuple(f"## {labels['gate']}:" for labels in LABELS.values())
-# What finding_block and the result lines of review_body write at the start of a line.
+# The headings review_body writes over the result lines and over the finding blocks.
+RESULTS_HEADINGS = tuple(f"### {labels['prior']}" for labels in LABELS.values())
+RAISED_HEADINGS = tuple(f"### {labels['out_of_diff']}" for labels in LABELS.values())
+# What finding_block and the result lines of review_body write at the start of a line. It matches
+# every line RAISED_MARK_RE or RESULT_MARK_RE does, so that no mark that would be read goes out.
 BLOCKING_MARK_RE = re.compile(
     rf"^(?:\*\*(?:{'|'.join(SEVERITIES.values())}) |- [✅💬➖] \*\*)({FINDING_ID})\*\* · "
     rf"({'|'.join(map(re.escape, BLOCKING_WORDS))})(?=[\s:]|\Z)",
     re.M,
 )
+# The whole start of a finding heading with a mark, up to its end, its categories, or its place.
+RAISED_MARK_RE = re.compile(
+    rf"\*\*(?:{'|'.join(SEVERITIES.values())}) ({FINDING_ID})\*\* · "
+    rf"({'|'.join(map(re.escape, BLOCKING_WORDS))})(?=\s*\Z| [\[`])")
+RESULT_MARK_RE = re.compile(
+    rf"- [✅💬➖] \*\*({FINDING_ID})\*\* · ({'|'.join(map(re.escape, BLOCKING_WORDS))}):")
 # The emoji and heading that open a result in a verification reply, such as ✅ **Major M-1**.
 RESULT_HEADING_RE = re.compile(
     rf"[✅💬➖]\ufe0f? \*\*(?:(?:{'|'.join(SEVERITIES.values())}) )?{FINDING_ID}\*\*")
@@ -1298,18 +1340,53 @@ def marks_in(text):
     return BLOCKING_MARK_RE.findall(without_code(text))
 
 
-def blocking_marks(comments):
-    """Whether the comments, oldest first, last show each finding ID as blocking, outside code."""
+def raised_mark(text):
+    """The finding ID and blocking word of the finding heading a comment opens with, as a list of
+    that pair or an empty one.
+    """
+    mark = RAISED_MARK_RE.match(without_code(text).split("\n", 1)[0])
+    return [mark.groups()] if mark else []
+
+
+def review_marks(body):
+    """The finding ID and blocking word of each result line and of each finding heading in their
+    sections of a gate review's body, as two lists.
+    """
+    results, raised = [], []
+    section, pattern = None, None
+    for line in without_code(body).split("\n"):
+        heading = line.rstrip()
+        if heading in RAISED_HEADINGS:
+            section, pattern = raised, RAISED_MARK_RE
+        elif heading in RESULTS_HEADINGS and section is None:
+            section, pattern = results, RESULT_MARK_RE
+        elif section is not None:
+            mark = pattern.match(line)
+            if mark:
+                section.append(mark.groups())
+    return results, raised
+
+
+def blocking_marks(gates, roots):
+    """Whether each finding ID blocks, by the marks in the viewer's gate reviews and in `roots`, the
+    viewer's comments that start a thread. A finding heading is written when the finding is first
+    posted, so one quoted later changes nothing.
+    """
     marks = {}
-    for comment in comments:
-        for fid, word in marks_in(comment.get("body") or ""):
-            marks[fid] = BLOCKING_WORDS[word]
+    for review in by_time(gates):
+        results, raised = review_marks(review.get("body") or "")
+        inline = [mark for root in roots if root.get("pull_request_review_id") == review.get("id")
+                  for mark in raised_mark(root.get("body") or "")]
+        for fid, word in inline + raised:
+            marks.setdefault(fid, BLOCKING_WORDS[word])
+        # Reversed, so that the first line for an ID is the one kept.
+        marks.update((fid, BLOCKING_WORDS[word]) for fid, word in reversed(results))
     return marks
 
 
 def posted_items(pr, viewer, earlier):
     """The viewer's comments with the replies in their threads and `earlier`, the finding IDs by
-    key, on each comment, the conversation outside threads, and the marks in those comments.
+    key, on each comment, the conversation outside threads, and the marks of their findings.
     A thread the viewer started in a review dismissed since is left out whole, its replies in
     other reviews included, and a reply that a gate review holds is no item.
     """
@@ -1370,7 +1447,8 @@ def posted_items(pr, viewer, earlier):
     for item in items:
         item["backed"], item["backed_ids"] = backing(item, own_outside,
                                                      in_threads.get(item["key"], []))
-    marks = blocking_marks(by_time(filter(own, [*standing, *live, *issue_comments])))
+    marks = blocking_marks([r for r in standing if r.get("id") in gates],
+                           [c for c in live if c.get("id") in own_roots])
     return items, by_time(entry for entry in outside if entry["text"]), marks
 
 
@@ -2788,6 +2866,34 @@ def shown_reply(entry, post):
     return f"{', '.join(missing)}: {text}" if missing else text
 
 
+def reply_marks(reply):
+    """The IDs of the blocking marks the reply would show, previewed or posted, and the fields of
+    its wording that hold them.
+    """
+    ids, fields = [], []
+    for field, post in (("body", False), ("post_body", True)):
+        if post and not reply.get("post_body"):
+            continue
+        shown = marks_in(shown_reply(reply, post))
+        if shown:
+            fields.append(field)
+            ids += [fid for fid, _ in shown]
+    return list(dict.fromkeys(ids)), fields
+
+
+def check_reply_marks(replies):
+    """Refuses replies of which one that would go out shows a blocking mark, naming them all."""
+    refused = []
+    for index, reply in enumerate(replies):
+        ids, fields = reply_marks(reply) if reply["selected"] and not reply["posted"] else ([], [])
+        if ids:
+            target = "" if reply["target_id"] is None else f" {reply['target_id']}"
+            refused.append(f"reply {index} ({reply['kind']}{target}) would show blocking marks for "
+                           f"{', '.join(ids)} in its {', '.join(fields)}")
+    if refused:
+        raise Error(f"{'; '.join(refused)}: reword them or put the marks in backticks")
+
+
 def preview_replies(pr, data, viewer, post):
     replies = validated_replies(data)
     lines = []
@@ -2852,6 +2958,7 @@ def cmd_preview(pr_url, path):
         text, summary = preview_review(data, plan, False)
         post_text, _ = preview_review(data, plan, True)
     else:
+        check_reply_marks(validated_replies(data))
         viewer = view_pr(pr, require_open=False)["viewer"]
         text, summary = preview_replies(pr, data, viewer, False)
         post_text, _ = preview_replies(pr, data, viewer, True)
@@ -2896,9 +3003,9 @@ def merge_wording(data, wording):
 
 
 def check_marks(draft):
-    """Refuses wording under which a comment or the review body, previewed or posted, would show
-    other blocking marks than the draft's, with every selected finding in the body, or a
-    verification reply of a gate draft would show any.
+    """Refuses wording under which a comment or the review body, previewed or posted, would show, or
+    have blocking_marks read, other blocking marks than the draft's, with every selected finding in
+    the body, or a verification reply of a gate draft would show any.
     """
     selected = [f for f in draft["findings"] if f["selected"]]
     plan = {"verdict": "PASS" if draft["kind"] == "gate" else None, "label": "PASS",
@@ -2909,11 +3016,16 @@ def check_marks(draft):
         for f in selected:
             for with_location in (False, True):
                 block = finding_block(comment_view(f, post), lang, with_location)
-                refuse_marks(marks_in(block), drafted_marks([f], labels),
-                             f"the comment of {f['id']}", post)
-        expected = drafted_marks(draft["prior"], labels, True) + drafted_marks(selected, labels)
-        refuse_marks(marks_in(review_body(draft, plan, selected, post)), expected,
-                     "the review body", post)
+                for found in (marks_in(block), raised_mark(block)):
+                    refuse_marks(found, drafted_marks([f], labels), f"the comment of {f['id']}",
+                                 post)
+        results = drafted_marks(draft["prior"], labels, True)
+        raised = drafted_marks(selected, labels)
+        body = review_body(draft, plan, selected, post)
+        read_results, read_raised = review_marks(body)
+        for found, expected in ((marks_in(body), results + raised), (read_results, results),
+                                (read_raised, raised)):
+            refuse_marks(found, expected, "the review body", post)
         for fid, reply in gate_replies(draft, post).items():
             refuse_marks(marks_in(reply), [], f"the reply to {fid}", post)
 
@@ -2957,10 +3069,10 @@ def merge_reply_wording(data, wording):
             for field, text in values.items():
                 check_results(reply, index, field, text)
         reply.update(values)
-        shown = marks_in(shown_reply(reply, False)) + marks_in(shown_reply(reply, True))
-        if shown:
-            ids = ", ".join(dict.fromkeys(fid for fid, _ in shown))
-            raise Error(f"malformed wording: reply {index} would show blocking marks for {ids}")
+        ids, _ = reply_marks(reply)
+        if ids:
+            raise Error(f"malformed wording: reply {index} would show blocking marks for "
+                        f"{', '.join(ids)}")
 
 
 def check_results(reply, index, field, text):
@@ -3433,12 +3545,104 @@ def cmd_raised(pr_url, tmp_dir, discussion=False):
         write_records(conversation_path,
                       {"conversation": by_time(c for c in spoken_outside if c["text"])},
                       CONVERSATION)
+        write_json(os.path.join(directory, "keys.jsonl"), {"batches": len(batches)})
     for n, batch in enumerate(batches, 1):
         write_records(os.path.join(directory, f"batch-{n}.jsonl"),
                       {**shared, "comments": [c for unit in batch for c in unit]}, RAISED_BATCH)
     return {"directory": directory, "batches": len(batches),
             "comments": sum(len(unit) for batch in batches for unit in batch),
             "conversation_path": conversation_path}
+
+
+def has_text(value):
+    return isinstance(value, str) and value.strip() != ""
+
+
+def valid_answers(value):
+    return isinstance(value, list) and all(
+        isinstance(answer, dict) and set(answer) == {"by", "text"}
+        and all(map(has_text, answer.values())) for answer in value)
+
+
+def role_of(login, batch):
+    """The first role the person has, by the metadata line of a batch, or None with none."""
+    if login == batch["author"]:
+        return "author"
+    if login in batch["assignees"]:
+        return "assignee"
+    return "viewer" if login == batch["viewer"] else None
+
+
+def discussion_fault(record, batch):
+    """What is wrong with a discussion record of the batch, by its fields alone, with none of the
+    values, which can come from pull request text, or None.
+    """
+    if record.get("type") != "discussion":
+        return "type is not discussion"
+    lacking = [field for field in DISCUSSION_FIELDS if field not in record]
+    if lacking:
+        return f"the record lacks {', '.join(lacking)}"
+    if set(record) - {"type", *DISCUSSION_FIELDS}:
+        return f"the record holds a field other than {', '.join(DISCUSSION_FIELDS)}"
+    if not has_text(record["problem"]):
+        return "problem is not text"
+    if not any((record["raised_by"], record["location"]) == (c["author"], c["location"])
+               for c in batch["comments"]):
+        return "raised_by and location are not those of one comment of the batch"
+    if not valid_answers(record["answers"]):
+        return 'answers is not a list of {"by", "text"} with text in both'
+    if record["conclusion"] not in CONCLUSIONS:
+        return f"conclusion is not one of {', '.join(CONCLUSIONS)}"
+    reason = [record["reason"], record["reason_by"]]
+    if reason != [None] * 2 and not (record["conclusion"] == "declined"
+                                     and all(map(has_text, reason))):
+        return "reason and reason_by are neither both null nor both text with conclusion declined"
+    tracked = [record["tracked"], record["tracked_by"], record["tracked_role"]]
+    if tracked == [None] * 3:
+        return None
+    if not all(map(has_text, tracked)):
+        return "tracked, tracked_by, and tracked_role are neither all null nor all text"
+    if not TRACKED_RE.search(record["tracked"]):
+        return "tracked holds neither # and a number nor a URL"
+    role = role_of(record["tracked_by"], batch)
+    if role is None:
+        return "tracked_by is not the author, an assignee, or the viewer"
+    return None if record["tracked_role"] == role else f"tracked_role is not {role}"
+
+
+def count_discussions(path, batch):
+    """The number of discussion records in the list at path, refused with the line of a fault."""
+    (number, meta), *records = json_lines(path)
+    if meta != {"type": "meta"}:
+        raise Error(f'{path}:{number}: the first line is not the metadata line {{"type": "meta"}} '
+                    "with no other field")
+    for number, record in records:
+        fault = discussion_fault(record, batch)
+        if fault:
+            raise Error(f"{path}:{number}: {fault}")
+    return len(records)
+
+
+def cmd_discussions(pr_url, tmp_dir):
+    checked_pr(pr_url)
+    directory = os.path.join(tmp_dir, "raised")
+    try:
+        batches = read_json(os.path.join(directory, "keys.jsonl"))["batches"]
+    except (Error, KeyError, TypeError):
+        raise Error(f"run raised --discussion first: no batches listed in {directory}") from None
+    paths, count, bad = [], 0, []
+    for n in range(1, batches + 1):
+        path = os.path.join(directory, f"discussion-{n}.jsonl")
+        paths.append(path)
+        try:
+            batch = read_records(os.path.join(directory, f"batch-{n}.jsonl"), RAISED_BATCH)
+            count += count_discussions(path, batch)
+        except (Error, OSError, AttributeError, KeyError, TypeError, ValueError) as e:
+            discard(path)
+            bad.append(described(path, e))
+    if bad:
+        raise Error(f"missing or malformed: {', '.join(bad)}")
+    return {"paths": paths, "discussions": count}
 
 
 def cmd_participants(pr_url):
@@ -3601,6 +3805,7 @@ def parser():
     command("comments", "pr_url", "tmp_dir")
     raised = command("raised", "pr_url", "tmp_dir")
     raised.add_argument("--discussion", action="store_true")
+    command("discussions", "pr_url", "tmp_dir")
     command("participants", "pr_url")
     command("fixes", "pr_url", "tmp_dir", "document")
     command("pushed", "pr_url", "commits")
@@ -3640,6 +3845,8 @@ def dispatch(args):
         return cmd_comments(args.pr_url, args.tmp_dir)
     if args.command == "raised":
         return cmd_raised(args.pr_url, args.tmp_dir, args.discussion)
+    if args.command == "discussions":
+        return cmd_discussions(args.pr_url, args.tmp_dir)
     if args.command == "participants":
         return cmd_participants(args.pr_url)
     if args.command == "fixes":
