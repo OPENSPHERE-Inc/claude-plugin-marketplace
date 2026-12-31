@@ -8,99 +8,58 @@ Usage:
     python3 gh-pr.py doc-checkout <document> [--fix-branch]
     python3 gh-pr.py remove <worktree_path> [--discard]
 
-fetch: resolves <pr_url> (https://<host>/<owner>/<repo>/pull/<number>) with gh,
-requires <owner>/<repo> on <host> to be a remote of the current repository and
-the PR to be open, and writes to <out_dir> these JSON Lines files, each line one
-JSON object with U+2028, U+2029, and U+0085 escaped:
-  pr.jsonl         one line: url, head and base commits, merge base
+Every subcommand prints a JSON object, or exits 1 with an error message on stderr.
+
+fetch: resolves an open pull request of a remote of the current repository and writes
+to <out_dir> these JSON Lines files. Titles, descriptions, and comments in them have
+been through without_comments, a best-effort removal of HTML comments.
+  pr.jsonl         one line: url, repo, number, head_sha, base_sha, merge_base
   pr-context.jsonl a first line {"type": "meta", "title", "body",
                    "conversation_omitted"}, then a line per CI check result
-                   ("type": "check"; the latest attempt of each check in each
-                   workflow run; the first MAX_JOB_LOGS failed GitHub Actions
-                   jobs carry a log excerpt, or log_error when it could not be
-                   fetched), then a line per comment of the conversation:
-                   issue comments, submitted review bodies, and review
-                   comments, in that order ("type": "issue_comment", "review",
+                   ("type": "check"; the first MAX_JOB_LOGS failed GitHub Actions jobs
+                   carry a log excerpt, or log_error when it could not be fetched), then
+                   a line per comment ("type": "issue_comment", "review", or
                    "review_comment"), at most MAX_COMMENTS of each kind, with
                    conversation_omitted true when any were left out
   pr-comments/batch-<n>.jsonl
-                   a line per comment ("type" as in pr-context.jsonl): every
-                   review comment, submitted review body, and issue comment, in
-                   that order, up to MAX_PAGES pages of each kind, split into
-                   batches of about BATCH_CHARS characters with each review
-                   thread whole, on consecutive lines from its first comment; a
-                   review comment says whether its line is outdated, which side
-                   of the diff its line is on (LEFT: a line of the base that the
-                   PR removes), whether its review was dismissed, and, when
-                   known, whether its thread is resolved; with --skip-resolved,
-                   the batches leave out the threads known to be resolved
-The title, the description, and every comment these files hold have been through
-without_comments, a best-effort removal of HTML comments; a review body it leaves
-empty is left out.
-It prints a JSON object whose in_place is true when HEAD of the current working
-tree is the PR head, whose comment_batches is the number of batches, whose
-comments_omitted is true when more comments exist than MAX_PAGES pages hold, whose
-resolved_threads_skipped counts the threads --skip-resolved left out, and whose
-thread_states_complete is false when the state of some review threads could not be
-read, so that some of the threads left in can be resolved ones.
-An in-place working tree with uncommitted changes to tracked files (outside
-.claude/tmp and .claude/worktrees) is an error.
+                   a line per comment ("type" as in pr-context.jsonl), up to MAX_PAGES
+                   pages of each kind, with each review thread whole in one batch, on
+                   consecutive lines from its first comment; a review comment also has
+                   outdated, side (LEFT: a line of the base that the PR removes),
+                   review_dismissed, and thread_resolved, null when not known; with
+                   --skip-resolved, without the threads known to be resolved
+The output's in_place is true when HEAD of the current working tree is the PR head,
+which then must have no uncommitted changes to tracked files. comments_omitted is true
+when more comments exist than MAX_PAGES pages hold, and thread_states_complete is false
+when some of the threads left in can be resolved ones.
 
-checkout: adds a detached worktree under .claude/worktrees/ of the main working
-tree, or of the current one when scratch-guard.py --main-root finds no main one
-(a .claude or .claude/worktrees that is a symlink or an NTFS junction is an
-error), checks the PR head out in it with git hooks and the configured filter
-drivers disabled, Git LFS smudging skipped, and symbolic links checked out as
-plain files marked skip-worktree (so that git under core.symlinks=true sees no
-type change in them), confirms its HEAD is the head fetch recorded, and prints
-a JSON object with main_root and worktree_path. Without --trust, the checkout
-leaves out every file and directory named like one of AGENT_FILES, in any
-letter case and at any depth, and fails when the file system still resolves one
-of those names in a directory of the worktree.
-A failed checkout removes the worktree it added.
+checkout: adds a detached worktree at the PR head fetch recorded, under
+.claude/worktrees/ of the main working tree, or of the current one when
+scratch-guard.py --main-root finds no main one, and prints main_root and worktree_path.
+The PR's code is untrusted: its hooks and filter drivers do not run, its symbolic links
+become plain files, and, without --trust, the files and directories named in AGENT_FILES
+are left out.
 
-doc-checkout: reads the header bullets of a review document (the lines before
-its first "## " heading): "- **PR:** <url> (head <sha>, base <sha>)",
-"- **Branch:** <branch>", and "- **Trust:** on|off" (off when absent). A
-malformed value is an error. It decides where the document's code is:
-  Branch bullet  in place when <branch> is checked out here, otherwise a
-                 worktree on that local branch: with a PR bullet, a PR worktree
-                 checked out like checkout, with the agent files only when Trust
-                 is on; without one, a plain worktree (creview-branch-<timestamp>)
-  PR bullet only in place when HEAD contains the head commit, otherwise a PR
-                 worktree at the head commit, which the open PR must still have;
-                 with --fix-branch, on local branch creview-pr-<number> (created
-                 there, or used when it points there)
+doc-checkout: decides where the code of a review document is, by the header bullets
+"- **PR:** <url> (head <sha>, base <sha>)", "- **Branch:** <branch>", and
+"- **Trust:** on|off" (off when absent):
+  Branch bullet  in place when <branch> is checked out here, otherwise a worktree on
+                 that local branch: with a PR bullet, a PR worktree checked out like
+                 checkout, with --trust when Trust is on; without one, a plain worktree
+  PR bullet only in place when HEAD contains the head commit, otherwise a PR worktree
+                 at the head commit, which the open PR must still have; with
+                 --fix-branch, on local branch creview-pr-<number>
   neither        in place
-A branch checked out in another worktree is an error naming that worktree,
-which for a worktree checkout or doc-checkout added says to remove it first.
-doc-checkout fails when the current working tree is a PR worktree that checkout
-or doc-checkout added.
-With --fix-branch, a document with a PR bullet and no Branch bullet gets
-"- **Branch:** <branch>" after its PR bullet when the work is on a branch whose
-name a Branch bullet can hold (letters, digits, and _ . / + @ -).
-It prints a JSON object: in_place, pr_worktree, trust, main_root and
-worktree_path (null in place), branch (the branch worked on, null on a detached
-HEAD), and merge_base (the PR bullet's, or null).
+With --fix-branch, a document with a PR bullet and no Branch bullet gets one that names
+the branch the work is on.
+It prints in_place, pr_worktree, trust, main_root and worktree_path (null in place),
+branch (the branch worked on, null on a detached HEAD), and merge_base (the PR bullet's,
+or null).
 
-remove: removes a worktree that checkout or doc-checkout added
-(creview-pr-<number>-<timestamp> or creview-branch-<timestamp> directly under
-.claude/worktrees/ of the main working tree or of the current one; any other
-path is an error), a PR worktree with git hooks and the configured filter
-drivers disabled, and its parent directory when left empty. With --discard, a PR
-worktree is removed with --force, keeping nothing in it and examining neither
-its changes nor its symbolic links; when that fails, the error says not to run
-git in it and to remove it with git worktree remove --force. --discard does
-nothing to a creview-branch worktree. Otherwise a worktree with uncommitted
-changes, including changes to the symbolic links a PR worktree holds as plain
-files, is kept, and the exit status is 1. So is a PR worktree with such a link
-it cannot examine (on Windows, a path that is not UTF-8 or is past MAX_PATH),
-and so is a worktree with initialized submodules, which git refuses to remove;
-its error then says to check the worktree and remove it with git worktree remove
---force. A kept PR worktree's error says instead not to run git in it, to copy
-out what to keep, and to remove it with git worktree remove --force.
-
-Exits 1 with an error message on stderr on any failure.
+remove: removes a worktree that checkout or doc-checkout added, and nothing else. One
+with uncommitted changes, or a PR worktree whose symbolic links it cannot examine, is
+kept, and the error says how to go on. --discard removes a PR worktree with whatever it
+holds, and does nothing to a worktree without a PR.
 """
 
 import hashlib

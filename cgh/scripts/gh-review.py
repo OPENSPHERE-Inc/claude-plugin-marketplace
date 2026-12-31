@@ -25,348 +25,45 @@ Usage:
     python3 gh-review.py preview <pr_url> <json_path>
     python3 gh-review.py post <pr_url> <json_path> [--commits <fix_commits_json>]
 
-Every subcommand refuses a pull request whose repository on its host is not a remote of
-this clone, before it calls gh.
+What each subcommand does; the docstring of its cmd_ function gives the files it reads and writes:
+
+    own           lists the user's own comments, for the extraction of the finding IDs they use
+    ids           checks what was extracted and records the IDs in <tmp_dir>/finding-ids.jsonl
+    collect       lists the user's comments that may hold findings, for a judgment of each
+    prior         turns that judgment into the earlier findings and a document to verify them by
+    since         finds the commit of the user's latest gate review
+    merge         makes one review document of two
+    draft         makes the draft of a review from a review document
+    history       gathers the findings of all gate runs and the changes between the runs
+    divergence    finds in them the findings that the fixes for earlier ones keep causing
+    redesign      puts one redesign finding in a gate draft in place of others, or takes it out
+    wording       merges the wording written for people into a draft or a replies file
+    comments      writes the pull request's comments
+    raised        lists the comments already on the pull request, by place
+    discussions   checks the list of discussions made from raised --discussion
+    participants  prints the user, the author, and the assignees
+    fixes         lists the local commits past the head a review document names
+    pushed        says whether the pull request contains those commits
+    replies       makes the replies that give the results of a verification
+    preview       writes what post would send
+    post          sends what the last preview showed, and nothing else
+
+Every subcommand prints a JSON object, or exits 1 with an error message on stderr. Each refuses a
+pull request whose repository on its host is not a remote of this clone, before it calls gh.
 
 The pull request's title, description, and comments, whoever wrote them, go through
 without_comments, a best-effort removal of HTML comments, before this script hands them on. What a
 comment means, finding IDs included, is judged by whoever reads the files this script writes, from
-the text the removal leaves, called visible text here. Text it posts goes out as written. The
-patches and the file copies of history are code, handed on as they are.
+the text the removal leaves, called visible text here. Text it posts goes out as written, and code,
+such as the patches of history, is handed on as it is.
 
-Every .jsonl file is JSON Lines, each line one JSON object that no line break splits, in one of two
-layouts. A single-object file is one line that holds the whole object. A record file holds one
-record a line, so that it can be read in parts by line ranges: its first line is the metadata line,
-{"type": "meta", ...}, with the fields outside its lists, if any, and each line after it is one
-entry of a list, {"type": <record type>, ...}, with that entry's fields, the lists in the order
-given below. A list with no entries has no line. The script writes no U+2028, U+2029, or U+0085
-unescaped. It splits a file it reads at line feeds alone, drops one carriage return at the end of
-a line, skips blank lines, and refuses, with the path and the line, a file in another layout.
+Every .jsonl file is JSON Lines in one of two layouts. A single-object file is one line that holds
+the whole object. A record file holds one record a line, so that it can be read in parts by line
+ranges: first the metadata line, {"type": "meta", ...}, with the fields outside its lists, and then
+{"type": <record type>, ...} for each entry of its lists.
 
-own: writes <tmp_dir>/own/keys.jsonl, the single object {"batches": n}, and batch-<n>.jsonl, record
-files. A batch's metadata line holds viewer, the authenticated user, and its comment records are
-each comment of that user with visible text, outside pending reviews and with dismissed reviews
-included, with its key (review:<id>, thread:<id of the thread's first comment>, or
-issue_comment:<id>), location, and text. A batch with a review body or an issue comment also holds
-other records, other people's review bodies and issue comments, with key, author, and text, and
-own_outside records, that user's review bodies and issue comments, with key and text.
-
-ids: reads what each batch of own comes to from <tmp_dir>/own/extract-<n>.jsonl, the single object
-{"findings": [{"key", "ids"}], "used": [...]}, and names any file that is missing or malformed: a
-key must be that of a record of that batch. It removes a malformed file, so that a writer run again
-can write it. Writes <tmp_dir>/finding-ids.jsonl, a single object for collect, prior, draft, and
-creview's compile-pr-comments.py: comments, the finding IDs by key, and used, every ID in the
-extracts.
-
-collect: writes <tmp_dir>/posted/items.jsonl, a single object, and batch-<n>.jsonl, record files.
-Each comment of the authenticated user with visible text, outside pending and dismissed reviews and
-the threads that user started in a dismissed review, is an item, except that a reply in one of
-that user's own threads stays a reply of that thread's item and a reply that a gate review of that
-user holds is no item.
-Which of them hold findings of --kind is judged by whoever reads the batches. An item has key
-(review:<id>, thread:<own id>, or issue_comment:<id>), earlier_ids, the IDs finding-ids.jsonl gives
-its comment or thread, location, text, the replies in its thread, and, when it is in a thread,
-review_opening, the opening of its review's visible body, and, for a reply in someone else's thread,
-thread_root, that thread's first comment in the form of a reply. A batch's metadata line holds
-viewer and the pull request's author and assignees, by whom an answer is weighed, and kind. Its item
-records follow, without replies and thread_root, which follow them one comment a line, each with
-item, the key of its item: the thread_root records, of each item that has one, and then the reply
-records, each item's replies in item order, oldest first. Then, when it holds an item with no thread
-or kind is gate, come conversation records, the conversation outside threads, with the key of each
-entry. items.jsonl also records backed, backed_ids, and marks. The first two come from the user's
-replies in the item's thread and the review bodies and issue comments the user wrote after the
-item, outside the review holding it, all with visible text and outside dismissed reviews. backed is
-whether any of these is not a verification result, which is the body of a gate review, a comment
-in one, or a comment that opens with a result heading. backed_ids holds the finding IDs that the
-verification results among them show as withdrawn, with ➖. marks is, by finding ID, whether it
-blocks, by the marks in the user's gate reviews outside pending and dismissed reviews, read outside
-code and only where this script writes one: in the finding heading on the first line of a comment
-that starts a thread in such a review, and in the review's body, in the result lines from the
-Earlier findings heading on and, from the Findings outside the diff heading on, in the finding
-headings instead. The reviews count in the order submitted. A finding heading gives a mark only to
-an ID that has none yet, and a result line replaces the mark, the first of a body for the ID. A mark
-anywhere else, such as in a reply or an issue comment, changes nothing. Known limits: with no hidden
-marker, a line of the same form that the user wrote or edited into one of those places is read as a
-mark, in a review whose body the user opened with the verdict heading by hand too, and so is one, or
-a line equal to one of those headings, in the wording of a gate review posted before wording and
-preview checked it. A mark an edit put out of form is not read.
-
-prior: reads the judgment of each batch from <tmp_dir>/posted/extract-<n>.jsonl, a single object,
-and names any file that is missing or malformed, removing a malformed one: a key must be an item of
-that batch. Writes <tmp_dir>/prior.jsonl, a single object, with the findings not withdrawn, each
-with blocking from marks or null, Info left out since creview's verification skips it, and, when
-there are any, <document>: a review document creview's verification reads, with a Source:
-pr-comments bullet and a Trust bullet: on at the pull request's head or with --trust, otherwise
-off. A finding judged verified has a Verification line, so that the verification checks it
-again; one with a reason not to change it has a Won't Fix triage. redesign, a bool the judgment may
-leave out for false, says whether it reads the finding as a redesign finding. A comment the judgment
-left out holds no finding. A finding keeps the earlier ID the judgment names, its comment's only
-earlier ID when it is that comment's only finding, or else takes the next free number; an ID an
-earlier finding took counts as none. A finding judged withdrawn stays open, printed in demoted, when
-its item is not backed and backed_ids does not hold its ID.
-Stops when there are findings and the working tree holds what the pull request does not: commits
-past its head, or uncommitted changes at its head. A finding judged withdrawn rests on that judgment
-of the comments alone, with the code unchecked, so it is recorded with its reason: in prior.jsonl's
-waived, in a section of <document> no parser reads as a finding, and in the file printed as
-waived_document, <tmp_dir>/waived.md, or with no <document>, <document minus .md>-waived.md, which
-outlasts <tmp_dir>. Of the comments with earlier IDs and no judgment, prints in unjudged the key and
-IDs of those the extracts do not skip, in other_kind the count skipped as another kind, and in
-no_problem the key, IDs, and why of those skipped as raising nothing. Also writes
-<tmp_dir>/pr-body.jsonl, a single object of the pull request's title and description, and prints
-its path in pr_body_path.
-
-since: finds the authenticated user's latest gate review outside pending and dismissed reviews, one
-whose visible body opens with the verdict heading post writes, and prints commit, the commit GitHub
-records it was made at, not a SHA its editable body shows, review_url, and head_sha. since is that
-commit when the pull request's head contains it and its base has not changed since shortly before
-that review, otherwise null, and fallback says why it is null: none, with no such review,
-not_ancestor, when the head does not contain the commit, as after a force push or a rebase, or
-base_changed, when the pull request's base branch was changed, force-pushed, or deleted after that
-review or in the ten minutes before it was submitted, so that its diff may hold commits no gate run
-reviewed.
-
-merge: writes <output>, one review document from two of the pull request, <first> and <second>,
-which must name the same head, merge base, branch, and trust. It has the header of <first> with
-every other bullet of <second>'s header, then, in each severity, the findings of <first> and then
-those of <second>, numbered anew from 1, with their text and metadata as they were. A severity
-with no finding keeps <first>'s text, or else <second>'s. Of what follows the findings, it keeps
-<first>'s headings and the count of each severity, made the sum of both. An ADR file a finding's
-estimate names just before its plan, next to its document, is copied once next to <output> as
-<output stem>-adr-<new ID>.md, with the estimates, the ADR's heading, and its Source line naming
-the new file, document, and ID. The new ID is that of the finding the ADR's file name names when
-that finding is merged, else that of the first finding that names it. Prints findings, the count,
-ids, each new ID with the document and the ID it had there, and adrs, the ADR files it wrote.
-
-draft: reads a review document of the pull request, with or without findings, which must
-still be at the document's head and, for a gate draft, at its merge base, with --since still the
-commit since picks, and writes <tmp_dir>/draft.jsonl, a record file whose metadata line holds
-every field outside its lists, such as url, head_sha, kind, and lang. Its finding records are every
-finding, numbered after every ID finding-ids.jsonl lists as used on the pull request and every ID in
-<tmp_dir>/prior.jsonl, with the categories its heading brackets, which its comment shows, whether it
-is selected, and where it goes (inline: a line of the diff; file: a file of the diff; body: anywhere
-else).
-Selected by default: a Will Fix finding other than Info, unless Downgrade leaves it at Minor;
-Critical or Major with Downgrade stays a real problem. --prior-doc, which must be at the pull
-request's head too, adds prior records, the verification of earlier gate findings, each with
-checked, whether the verification gave a result, note, its note without a leading tag, empty for a
-finding fixed as recommended, and target, the comment <tmp_dir>/prior.jsonl has the finding raised
-in, or null. A finding prior.jsonl has as verified earlier is left out while that holds, printed in
-unchanged. The findings it has as waived go into the draft's waived records, which the preview
-lists and nothing posts. It also writes <tmp_dir>/pr-body.jsonl, the pull request's title and
-description. Under --kind gate, each finding also has blocking, whether it stops the merge, which
-severity does not decide. --blocking, which must be <tmp_dir>/blocking.jsonl, reads the judgment,
-the single object {"findings": [{"id", "blocking"}]} by the document's IDs, and a file it cannot
-read is removed and named in the error, so that a writer run again can write it. A selected finding
-it does not name counts as blocking, and is printed in blocking_unjudged. A blocking finding stays
-selected through a Downgrade. An earlier finding has blocking from prior.jsonl, its mark as collect
-reads marks, or, with none, from its severity: Critical and Major block. One still open with no mark
-is printed in blocking_fallback.
-A gate draft also has verdict_labels, the one-line words its verdict heading shows for PASS and
-BLOCK, by default those, and may have post_verdict_labels, the same for what goes out, which
-takes verdict_labels' place there. --force-comment records force_comment, under which the review
-goes out as Comment, never Request Changes. --since, for a gate draft only, records since, the
-full SHA of the commit the code stage covered the changes from, which a line under the verdict
-names.
-
-history: writes what the detection of a divergence, which is findings that the fixes for earlier
-gate findings keep causing, works from, for the gate draft <tmp_dir>/draft.jsonl. A run is a gate
-review of the authenticated user outside pending and dismissed reviews, numbered from 1 in the order
-submitted, and the draft is the last run. A finding belongs to the run whose review first posted it,
-the holder <tmp_dir>/prior.jsonl gives it; the last run's are the selected ones. A later run can
-leave it open, with what that run's verification found left of it. Left out are findings of no run
-and those whose text starts with "Unsettled discussion:". Prints needed, false, with nothing
-written and null paths, when the last run neither raises a finding nor leaves one open (reason
-no_finding, with runs null when judged before any call to GitHub), there is no earlier run
-(no_earlier_run), or no finding of one (no_earlier_finding), directory, <tmp_dir>/divergence, the
-paths of the files below in it, and runs, the number of runs. It does not depend on the draft's
-since. It writes three record files:
-history.jsonl, whose metadata line holds run, the last run, and head_sha: a run record for each run,
-with commit, null when GitHub records none, submitted_at, and url; a finding record for each
-finding, oldest run first, with state, new for the last run and otherwise the state of its prior
-record in the draft, or verified with none, the note of that record, the reason and context of
-prior.jsonl, and url, the link to its comment, or null; reply records, the replies to a finding,
-each cut to 1000 characters; and check records, oldest run first, with finding, run, and text, for
-each run that left a finding open: the note in the last run, and before it what that run posted,
-its 💬 reply in the finding's thread or, for a finding outside threads, the line of its review body.
-changes.jsonl: a pair record for the commits of each run and the next, with comparable, why it is
-not (no_commit, or not_ancestor, as after a force push or a rebase), others, the names of the
-changed files with no file record, and complete, false when the changed files may not all be there,
-and a file record for each file changed between them that a finding raised or left open by the later
-run or one after it is at, or that what was left names, under any name the file had, with its patch,
-cut at a hunk or a line past 12000 characters, when truncated is true. A patch is null when GitHub
-gives none (why is no_patch) or when it no longer fits in 200000 characters in all, which the newest
-pairs take first (limit).
-head-files.jsonl: a head_file record for each file the pull request changes, those with findings
-first, with copy, the absolute path of a file of its content alone at the head, head/<n>.txt, or
-null and why: removed, binary, unreadable, or limit, past 100 files, 200000 characters, or 2000000
-in all.
-
-divergence: finds the divergences in history.jsonl, all in <tmp_dir>/divergence, from links.jsonl, a
-single object {"links": [...], "left": [...]}. links has one entry for each finding from run 2 on:
-{"id", "cause", "fix", "reverts"}, the finding of an earlier run whose fix caused it, that fix in a
-line, and whether it asks to revert or contradict that fix, or a null cause with none, and for a
-redesign finding {"id", "replaces"}, the findings of earlier runs it took the place of. left, which
-only a history with checks needs, has one entry for each check: {"id", "run", "cause", "fix"}, the
-same for the problem that run found left, or {"id", "run", "same_as"}, the finding that run raised
-or left open with the same problem, so that the problem counts once. A malformed links.jsonl is
-removed and named in the error, so that a writer run again can write it. Each entry with a cause is
-a link, to the cause as a run between them last left it open with a link, its own or that of the
-finding with the same problem, or else as it was raised. A redesign finding has no cause, and a link
-from a finding before it that shares its origin with one it replaced to one after it does not count.
-A divergence is an oscillation, a finding of the last run that reverts, or a chain, one across three
-or more runs that ends in the last run when that run has at least as many links as the run before.
-Those with one origin are one. Writes divergences.jsonl, a record file whose metadata line holds
-run, links, the number of links in the last run, and preceding_links, that of the run before, and
-whose divergence records have id (D-1, ...), kind (oscillation when it holds one, or chain),
-findings, those on the way from the origin and those with the same problem as its end, each with the
-run that raised it or, when left is true, left it open, the text it had there, same_as, or null, and
-its cause, fix, and reverts, and coverable, the IDs of those new or open. Prints path, the number of
-divergences, ids, links, and preceding_links.
-
-redesign: with --spec, a file of the single object {"covers", "location_of", "text", "approach"},
-adds to the gate draft <tmp_dir>/draft.jsonl one redesign finding in place of those covers names:
-selected findings and earlier findings still open, but no redesign finding of this draft and no
-unsettled discussion. It has the text, approach as its recommendation, the next free ID of the
-highest severity among them, blocking when any of them blocks, and the place of location_of, one of
-those selected findings. When covers holds none, location takes the place of location_of: PR or a
-path the pull request changes, with a line at the head. Its comment shows the category Redesign or
-再設計 whatever its categories say. The selected findings are no longer selected and the earlier ones
-are waived, each with covered_by, its ID. --undo takes that finding out again and puts back what it
-covers. A draft that post has begun to send is refused, and a refusal changes nothing. Prints the
-ID, severity, blocking, and covers, or undone and restored, with selected_ids and prior_ids, those
-of the draft as it now stands.
-
-wording: merges every wording-*.jsonl next to <json_path>, each a single object, into it:
-comment_lang, the language comments go out in, with, per finding, summary (the recommendation for
-people) and text (the finding rewritten for people), and, per earlier finding with a note, note
-(the note rewritten for people), all three in the preview's language, and post_text, post_summary,
-post_categories, post_note (the wording that goes out, when it differs from the preview's), for a
-gate draft only, overview, which the review body shows after the verdict, and post_overview, or,
-per reply by its index among the reply records, body (the reply rewritten for people, in the
-preview's language) and post_body, at least one of the two. A text, note, or body takes the place
-of the one the file holds and must hold more than white space; text is only for a finding, and
-note only for an earlier finding with a note. A note, post_note, or post_categories holds no line
-break. Wording is refused when what goes out, previewed or posted, would show other blocking
-marks than the draft's at the start of a line outside code, or collect would read other marks back
-from it: a selected finding's comment shows its own, if any, and the review body, with every
-selected finding in it, those of the earlier findings and then those of the selected findings; a
-rewritten reply and a gate draft's verification reply show none.
-A rewrite of a reply with results keeps the result headings in their order and adds no other,
-counting the headings that start a line outside code, after any indent or list marker: its
-body keeps each heading followed by its result sentence at the start of a line, and each quote
-after its heading, and its post_body, which may be translated, keeps the commit after each
-heading. It changes nothing else in the file, removes the merged files, so that a later run cannot
-undo an edit to the file, and prints the selected findings and the earlier findings with a note,
-other than waived ones, that no wording has covered yet, and overview when a gate draft has none.
-A wording file it cannot merge is removed and named in the error, with nothing merged and the other
-files kept, so that a writer run again replaces it.
-
-comments: writes <tmp_dir>/comments.jsonl, a record file whose metadata line holds viewer, the
-authenticated user, with the pull request's comments, with their IDs and times, in review_comment,
-review, and issue_comment records, and <tmp_dir>/pr-body.jsonl.
-
-raised: writes <tmp_dir>/raised/batch-<n>.jsonl, record files whose comment records are the
-comments with visible text already on the pull request by author and place, split into batches with
-each thread whole. Leaves out dismissed reviews, their comments, and threads resolved on GitHub.
-With --discussion, it also leaves out the replies in threads those comments start, keeps the
-resolved threads, each comment has created_at and, in a thread, review_opening, a comment with no
-line at the head has only its path as its location, a batch's metadata line holds viewer, author,
-and assignees, which otherwise holds no field, <tmp_dir>/raised/keys.jsonl is the single object
-{"batches": n}, and <tmp_dir>/raised/conversation.jsonl, printed as conversation_path, a record file
-whose metadata line holds no field, holds conversation records, the review bodies and issue comments
-outside dismissed reviews, oldest first, in the form of a reply. Without it, conversation_path is
-null.
-
-discussions: checks the list of discussions written for each batch of raised --discussion,
-<tmp_dir>/raised/discussion-<n>.jsonl, a record file whose metadata line holds no field, with a
-discussion record for each problem the batch's comments raise. A record holds exactly raised_by and
-location, the author and location of one comment of the batch, problem, answers, a list of
-{"by", "text"}, conclusion (agreed, promised, declined, or none), reason and reason_by, both null
-unless a declined one has its reason stated, and tracked, a reference to an issue or a pull request
-that holds # and a number or a URL, tracked_by, who named it, and tracked_role, the first of author,
-assignee, and viewer that person is by the batch's metadata line, or all three null. No text is
-blank. Whether the comments say what a record says is not checked. Names every file that is missing
-or malformed, with the line and the field but nothing the file holds, and removes a malformed one,
-so that a writer run again can write it. Prints paths, in batch order, and discussions, the number
-of records, and changes no file it accepts.
-
-participants: prints viewer, the authenticated user, and author and assignees, the pull
-request's.
-
-fixes: writes <tmp_dir>/fix-commits.jsonl, a record file whose metadata line holds no field, with a
-commit record, with sha, subject, and files, for each commit on the document's Branch bullet, or
-HEAD without one, past the document's head, newest first. Prints head_ref, the pull request's
-branch, as null when its name holds a character unsafe to show in a command.
-
-pushed: says whether the pull request's head contains the newest of those commits, the first
-commit record.
-
-replies: writes <tmp_dir>/replies.jsonl, a replies file, from the verification in <document> and
-the targets in <tmp_dir>/prior.jsonl, and <tmp_dir>/pr-body.jsonl. A finding verified earlier gets
-a reply only when the verification no longer holds; otherwise it is printed in unchanged. A reply
-outside threads quotes each finding by its place and text, in one line of at most 200 characters
-with the place in a code span. Each reply records commit, the short SHA its result sentences
-name, and results, what it wrote of each finding in order: id, head, the emoji and heading such as
-✅ **Major M-1**, result, the result sentence, and quote, the quote line, null in a thread.
-
-preview: writes <json_path minus .jsonl>-preview.md, what post would send in the preview's
-language, and -post.md, the same in the wording that goes out. The file is draft.jsonl, whose
-metadata line holds kind, or a replies file, a record file whose metadata line holds no kind, with
-reply records {kind: thread|review|issue_comment|issue, target_id, finding_ids, body, post_body,
-selected (default true), verified, and, from replies, commit and results, where the results of
-findings taken out of finding_ids are ignored}. For a draft,
-wording_missing holds what wording would print as missing, an empty recommendation or not.
-A draft is refused, with nothing written, when a finding a redesign finding covers is selected or
-open, or that redesign finding is not selected.
-With none missing, a draft is also refused, with nothing written, when what goes out would show
-other blocking marks than the draft's, as wording checks, under the selection and wording it holds
-then. A replies file is refused, before any call to GitHub and with nothing written, when a reply
-that would go out shows a blocking mark at the start of a line outside code: the error names every
-such reply by its index among the reply records, its kind and target, the IDs, and the fields to
-reword, body or post_body.
-post_differs names what goes out in other wording than the preview's: a comment or a reply by its
-finding IDs, or its kind and target with none, and the review body as body. Findings not posted are
-listed with Critical and Major first, marked. A replies file's reply shows a heading for each of
-its finding IDs its text does not hold, such as **Major M-1**, and one that post would send with a
-mention names its target in a Mentions line. With both files written, it records in the file, as
-previewed, a digest of what decides what goes out: the content of the file and, for a draft, its
-event, verdict, and merge conflicts. A draft that holds review_id, which post has begun to send,
-is refused.
-For a gate draft, it first waits for GitHub to compute whether the pull request merges. The review
-body lists each earlier finding with its state and whether it blocks, linked to its comment while
-it stays open. The result of its verification is told once: in a reply, listed under Replies, when
-the finding was raised in a thread, and otherwise by its note in that line of the body.
-
-post: sends what the last preview showed, and refuses a file that would send anything else or that
-was never previewed.
-
-A draft goes out as one review, all of it or nothing: a pending review takes the comments and, for
-a gate draft, the replies, and submitting it publishes them. It needs its wording and its head
-unchanged. A gate draft also needs its merge base unchanged and its since still the commit since
-picks, and gives BLOCK when a selected finding or an earlier finding still open is blocking, or the
-pull request has merge conflicts. Before the pending review is created, a draft with a text past
-the limit, or a reply whose thread is not on the pull request, is refused. The draft records the
-pending review as review_id. When a call after that fails, and when a rerun finds review_id, the
-review's state on GitHub decides: one that went out counts as posted, and one pending is deleted.
-After a deletion, nothing went out, review_id is dropped, and a rerun sends the whole review. When
-the state cannot be read, as when GitHub does not find the review, or the pending review cannot be
-deleted, the error says that the outcome is unknown, and to check the pull request and start over.
-A draft whose review went out is refused as already posted.
-
-A replies file goes out one reply at a time and needs comment_lang, which wording records. A reply
-to a review or an issue comment goes out as an issue comment that mentions its author, unless the
-author is a bot. Replies sent are marked in the file, so a rerun skips them. A reply is marked as
-attempted before it goes out, and a rerun sends an attempted one only when the user has no comment
-with the same body on the pull request, in the same thread for a thread reply. --commits refuses a
-file with findings or a reply that marks a finding verified, and refuses to send anything until the
-pull request contains those commits.
-
-post then reads back what it sent: a reply's body, author, and thread, or a review's state, body,
-and number of comments, replies included. A difference, or a failure to read, exits 1 and names the
-URL, and a rerun does not send it again. A review a failed call still submitted is not read back.
-The output's confirmed says how much was.
-
-Prints a JSON object. Exits 1 with an error message on stderr on any failure.
+An error over files a sub-agent wrote names each one that is missing or malformed, and a malformed
+one is removed, so that the sub-agent can be run again to write it.
 """
 
 import argparse
@@ -1077,7 +774,9 @@ def recommendation(finding):
 
 
 def default_selection(finding, labels, blocking=False):
-    """Whether a finding goes out by default and, when not, why."""
+    """Whether a finding goes out by default and, when not, why. Downgrade leaves out only a Minor
+    finding that does not block: any other stays a real problem.
+    """
     meta = finding["metadata"]
     triage, estimate = meta.get("Triage", ""), meta.get("Estimate", "")
     if finding["severity"] == "Info":
@@ -1173,6 +872,16 @@ def visible_comments(pr):
 
 
 def cmd_own(pr_url, tmp_dir):
+    """Writes, in <tmp_dir>/own, keys.jsonl, the single object {"batches": n}, and
+    batch-<n>.jsonl, record files with viewer in the metadata line and these records:
+
+        comment      a comment of the viewer, dismissed reviews included: key, location, text
+        other        another person's review body or issue comment: key, author, text
+        own_outside  a review body or an issue comment of the viewer: key, text
+
+    The last two are only in a batch with a comment outside threads. A key is review:<id>,
+    thread:<id of the thread's first comment>, or issue_comment:<id>.
+    """
     pr = checked_pr(pr_url)
     viewer = view_pr(pr, require_open=False)["viewer"]
     reviews, comments, issue_comments = visible_comments(pr)
@@ -1243,6 +952,11 @@ def read_own_extracts(directory, batches):
 
 
 def cmd_ids(pr_url, tmp_dir):
+    """Reads what each batch of own comes to from <tmp_dir>/own/extract-<n>.jsonl, the single object
+    {"findings": [{"key", "ids"}], "used": [id]}, with keys of that batch. Writes
+    <tmp_dir>/finding-ids.jsonl, the single object {"comments": {key: [id]}, "used": [id]}, which
+    creview's compile-pr-comments.py reads too.
+    """
     checked_pr(pr_url)
     directory = os.path.join(tmp_dir, "own")
     try:
@@ -1375,6 +1089,10 @@ def blocking_marks(gates, roots):
     """Whether each finding ID blocks, by the marks in the viewer's gate reviews and in `roots`, the
     viewer's comments that start a thread. A finding heading is written when the finding is first
     posted, so one quoted later changes nothing.
+
+    Known limits, with no hidden marker to tell them apart: a line of a mark's form counts in a
+    place marks are read from even when the viewer wrote it there by hand, and a mark an edit put
+    out of form does not count.
     """
     marks = {}
     for review in by_time(gates):
@@ -1392,7 +1110,8 @@ def posted_items(pr, viewer, earlier):
     """The viewer's comments with the replies in their threads and `earlier`, the finding IDs by
     key, on each comment, the conversation outside threads, and the marks of their findings.
     A thread the viewer started in a review dismissed since is left out whole, its replies in
-    other reviews included, and a reply that a gate review holds is no item.
+    other reviews included. A reply in one of the viewer's own threads, or one that a gate review
+    holds, is no item.
     """
     reviews, comments, issue_comments = visible_comments(pr)
     dismissed = {r.get("id") for r in reviews if r.get("state") == "DISMISSED"}
@@ -1462,6 +1181,21 @@ def reply_shown(reply):
 
 
 def cmd_collect(pr_url, tmp_dir, kind):
+    """Writes, in <tmp_dir>/posted, items.jsonl, the single object {"items", "batches", "marks"}
+    that prior reads, and batch-<n>.jsonl, record files for whoever judges which items hold
+    findings of `kind`. Their metadata line holds viewer, author, assignees, and kind, and their
+    records are:
+
+        item          key, earlier_ids, location, text, and, in a thread, review_opening
+        thread_root   the first comment of the thread of an item that replies in someone else's:
+                      item, the key of that item, author, own, created_at, text
+        reply         a reply in an item's thread, in the same form, oldest first
+        conversation  an entry outside threads: key, author, own, created_at, text; only for a gate
+                      or in a batch with an item outside threads
+
+    An item's key is review:<id>, thread:<its own id>, or issue_comment:<id>. In items.jsonl,
+    backed and backed_ids are what backing gives, and marks what blocking_marks gives.
+    """
     pr = checked_pr(pr_url)
     earlier, _ = known_ids(tmp_dir)
     people = participants(pr, view_pr(pr, require_open=False))
@@ -1671,6 +1405,21 @@ def merge_base_of(pr, view):
 
 
 def cmd_prior(pr_url, tmp_dir, kind, document, trust=False):
+    """Reads the judgment of each batch of collect from <tmp_dir>/posted/extract-<n>.jsonl, a single
+    object in the form skills/resolve/templates/posted-extract.md gives. Writes:
+
+        <tmp_dir>/prior.jsonl  the single object {"findings", "waived"}. findings leaves out Info,
+                               which creview's verification skips.
+        document               a review document of those findings for creview's verification, when
+                               there are any. One judged verified is in it to be checked again.
+        waived_document        the findings judged withdrawn, when there are any. With no document
+                               it goes next to where that would be, so that it outlasts tmp_dir.
+
+    A finding judged withdrawn rests on the comments alone, with the code unchecked, so it is
+    recorded with its reason, and one that no later comment of the viewer backs stays open, in
+    demoted. Stops when there are findings and the working tree holds what the pull request does
+    not.
+    """
     pr = checked_pr(pr_url)
     view = view_pr(pr)
     directory = os.path.join(tmp_dir, "posted")
@@ -1744,6 +1493,11 @@ def known_commit(review):
 
 
 def since_state(pr, view):
+    """The commit of the viewer's latest gate review, as GitHub records it, not the SHA its editable
+    body shows, and since, that commit or None. fallback says why it is None: none, with no gate
+    review; not_ancestor, as after a force push or a rebase; or base_changed, when the diff may
+    hold commits no gate run reviewed.
+    """
     gates = [r for r in gate_reviews(pr, view["viewer"]) if known_commit(r)]
     head = view["headRefOid"]
     if not gates:
@@ -1861,6 +1615,24 @@ def prior_states(pr, prior_doc, head, earlier):
 
 def cmd_draft(pr_url, tmp_dir, document, kind, lang, prior_doc, blocking_path=None,
               force_comment=False, since=None):
+    """Writes <tmp_dir>/draft.jsonl, the draft redesign, wording, preview, and post work on. Its
+    metadata line holds url, head_sha, kind, and lang; for a gate, merge_base, verdict_labels,
+    the word shown for each verdict, optionally post_verdict_labels, the same for what goes out,
+    and since, the commit since which the changes to the code were reviewed; and force_comment,
+    when it must go out as Comment. Its records are:
+
+        finding  id, numbered after every ID used on the pull request, doc_id, its ID in
+                 document, severity, location, categories, placement (inline: a line of the diff;
+                 file: a file of the diff; body: anywhere else), selected, excluded_reason, text,
+                 recommendation, and, for a gate, blocking
+        prior    an earlier finding, from the verification in prior_doc: id, severity, blocking,
+                 state (verified or open), checked, whether the verification gave a result, note,
+                 and target, the comment that raised it, or null
+        waived   a finding prior recorded as withdrawn, which the preview lists and nothing posts
+
+    blocking_path must be <tmp_dir>/blocking.jsonl, the single object
+    {"findings": [{"id", "blocking"}]} by the IDs of document. A finding it does not name blocks.
+    """
     pr = checked_pr(pr_url)
     if since is not None and (kind != "gate" or not COMMIT_RE.fullmatch(since)):
         raise Error(f"--since takes the full SHA of a commit, for a gate draft only: {since}")
@@ -1940,6 +1712,27 @@ def location_path(finding):
 
 
 def cmd_history(pr_url, tmp_dir):
+    """Writes, in <tmp_dir>/divergence, what the detection of a divergence works from. A run is a
+    gate review of the viewer, numbered from 1 in the order submitted, and the draft is the last
+    run. A finding belongs to the run whose review first posted it. needed is false, and nothing
+    is written, when no finding of the last run can follow from one of an earlier run; reason
+    says why.
+
+    history.jsonl, with run, the last run, and head_sha in the metadata line:
+        run      run, commit (null when GitHub records none), submitted_at, url
+        finding  what history_finding gives, oldest run first
+        reply    a reply to a finding: finding, author, own, created_at, text
+        check    what a run that left a finding open found left of it: finding, run, text
+    changes.jsonl:
+        pair     the commits of a run and the next: from_run, to_run, from_commit, to_commit,
+                 comparable, why (no_commit or not_ancestor), complete, false when the changed files
+                 may not all be there, and others, the changed files with no file record
+        file     a changed file the findings concern: from_run, to_run, path, previous_path, status,
+                 patch, truncated, and why the patch is null (no_patch or limit)
+    head-files.jsonl:
+        head_file  a file the pull request changes: path, copy, the absolute path of a file of its
+                   content at the head, and why that is null (removed, binary, unreadable, or limit)
+    """
     pr = checked_pr(pr_url)
     draft = gate_draft(os.path.join(tmp_dir, "draft.jsonl"))
     directory = os.path.join(tmp_dir, "divergence")
@@ -2160,6 +1953,23 @@ def blob_problem(blob, room):
 
 
 def cmd_divergence(pr_url, tmp_dir):
+    """Finds the divergences in what history wrote. A divergence is an oscillation, a finding of the
+    last run that asks to revert an earlier fix, or a chain, findings across three or more runs
+    each caused by the fix for the one before, that ends in the last run while the links do not
+    decrease.
+
+    Reads <tmp_dir>/divergence/links.jsonl, the single object {"links", "left"}:
+        links  for each finding from run 2 on, {"id", "cause", "fix", "reverts"}, cause being the
+               earlier finding whose fix caused it, or null alone; for a redesign finding,
+               {"id", "replaces"}
+        left   for each check record, {"id", "run", "cause", "fix"}, or {"id", "run", "same_as"},
+               the finding of that run with the same problem, so that the problem counts once
+
+    Writes divergences.jsonl next to it, with run, links, the number of links in the last run, and
+    preceding_links, that of the run before, in the metadata line:
+        divergence  id (D-1, ...), kind (oscillation or chain), findings, from the origin on, each
+                    with its run, text, and link, and coverable, the IDs of those new or open
+    """
     checked_pr(pr_url)
     directory = os.path.join(tmp_dir, "divergence")
     history_path = os.path.join(directory, "history.jsonl")
@@ -2341,6 +2151,11 @@ def divergences_of(findings, checks, causes, parents, same, last, not_shrinking)
 
 
 def cmd_redesign(pr_url, tmp_dir, spec_path, undo):
+    """Changes the gate draft <tmp_dir>/draft.jsonl. The spec is the single object {"covers",
+    "text", "approach", "location_of" | "location"}: covers lists the findings it takes the place
+    of, approach is its recommendation, location_of names the covered finding of this run whose
+    place it takes, and location gives the place when covers holds earlier findings alone.
+    """
     pr = checked_pr(pr_url)
     path = os.path.join(tmp_dir, "draft.jsonl")
     draft = gate_draft(path)
@@ -2564,6 +2379,11 @@ def copied_adr(adr, output):
 
 
 def cmd_merge(pr_url, first, second, output):
+    """Writes output, a review document with the findings of first and second numbered anew and a
+    copy next to it of each ADR their estimates name. Where the two differ outside the findings
+    and the header, the text of first stays. ids gives the document and the former ID, was, of
+    each new ID.
+    """
     pr = checked_pr(pr_url)
     out = os.path.normcase(os.path.abspath(output))
     if out in {os.path.normcase(os.path.abspath(p)) for p in (first, second)}:
@@ -2948,6 +2768,11 @@ def refuse_unpreviewed(data, plan=None):
 
 
 def cmd_preview(pr_url, path):
+    """Writes <path minus .jsonl>-preview.md, what post would send in the preview's language, and
+    <path minus .jsonl>-post.md, the same in the wording that goes out, which post_differs
+    compares. Records in the file, as previewed, the digest by which post refuses to send
+    anything else.
+    """
     pr = checked_pr(pr_url)
     data = read_post_file(path)
     plan = None
@@ -3131,6 +2956,21 @@ def merge_wording_file(data, name):
 
 
 def cmd_wording(pr_url, path):
+    """Merges every wording-*.jsonl next to path into the draft or the replies file at path, all or
+    none, and removes them, so that a later run cannot undo an edit to the file. Each is a single
+    object:
+
+        comment_lang  the language comments go out in
+        findings      [{"id", ...}] with summary, the recommendation for people, text, and, for an
+                      earlier finding with a note, note, in the preview's language, and post_text,
+                      post_summary, post_categories, and post_note, the wording that goes out when
+                      it differs from the preview's
+        overview, post_overview
+                      for a gate draft, what the review body shows after the verdict
+        replies       [{"index", "body", "post_body"}], by the index among the reply records
+
+    missing names what no wording has covered yet.
+    """
     checked_pr(pr_url)
     data = read_post_file(path)
     if not is_draft(data):
@@ -3205,6 +3045,10 @@ def confirm_review(pr, review_id, url, event, body, comments):
 
 
 def post_review(pr, path, draft):
+    """Sends a draft as one review, all of it or nothing: a pending review takes the comments and,
+    for a gate draft, the replies, and submitting it publishes them. The draft holds review_id
+    meanwhile, by which a failed call or a rerun finds out what came of the review.
+    """
     if (draft.get("url") or "").casefold() != pr.url.casefold():
         raise Error(f"{path} is not a draft of {pr.url}")
     posted = settle_review(pr, path, draft) if draft.get("review_id") else None
@@ -3368,6 +3212,9 @@ def confirm_reply(pr, entry, sent, answered, body, viewer):
 
 
 def post_replies(pr, path, data):
+    """Sends the replies one at a time. The file marks each as attempted before it goes out and as
+    posted after, so that a rerun sends none twice.
+    """
     replies = validated_replies(data)
     if not data.get("comment_lang") and any(e["selected"] and not e["posted"] for e in replies):
         raise Error("the wording is not complete, run gh-review.py wording first")
@@ -3434,6 +3281,10 @@ def cmd_pushed(pr_url, commits_path):
 
 
 def cmd_post(pr_url, path, commits_path):
+    """Sends the draft or the replies file at path and reads back what went out. confirmed says how
+    much was read back: a review that went out although a call failed is not. With commits_path,
+    what fixes wrote, nothing goes out until the pull request contains those commits.
+    """
     pr = checked_pr(pr_url)
     data = read_post_file(path)
     if commits_path:
@@ -3446,6 +3297,12 @@ def cmd_post(pr_url, path, commits_path):
 
 
 def cmd_comments(pr_url, tmp_dir):
+    """Writes <tmp_dir>/comments.jsonl, a record file with viewer in the metadata line:
+
+        review_comment  id, in_reply_to, author, path, line, created_at, body
+        review          id, author, state, submitted_at, body
+        issue_comment   id, author, created_at, body
+    """
     pr = checked_pr(pr_url)
     view = view_pr(pr, require_open=False)
     viewer = view["viewer"]
@@ -3499,6 +3356,17 @@ def reply_threads(pr, draft):
 
 
 def cmd_raised(pr_url, tmp_dir, discussion=False):
+    """Writes, in <tmp_dir>/raised, batch-<n>.jsonl, record files, each thread whole in one, whose
+    comment records hold author, location, text, and, in a thread, in_reply_to. Dismissed reviews
+    and threads resolved on GitHub are left out.
+
+    With discussion, resolved threads stay, and threads a dismissed review started are left out
+    whole. The metadata line holds viewer, author, and assignees. A comment also has created_at
+    and, in a thread, review_opening, and only its path as its location when its line is not at
+    the head. Also writes keys.jsonl, the single object {"batches": n}, and conversation.jsonl,
+    whose conversation records are the review bodies and issue comments, oldest first: author,
+    own, created_at, text.
+    """
     pr = checked_pr(pr_url)
     reviews, comments, issue_comments = visible_comments(pr)
     dismissed = {r.get("id") for r in reviews if r.get("state") == "DISMISSED"}
@@ -3628,6 +3496,20 @@ def count_discussions(path, batch):
 
 
 def cmd_discussions(pr_url, tmp_dir):
+    """Checks <tmp_dir>/raised/discussion-<n>.jsonl, the record file, with no field in the metadata
+    line, written for each batch of raised --discussion. A discussion record holds exactly:
+
+        raised_by, location      the author and location of one comment of the batch
+        problem                  the problem it raises
+        answers                  [{"by", "text"}]
+        conclusion               agreed, promised, declined, or none
+        reason, reason_by        why it was declined and who said so, or both null
+        tracked, tracked_by, tracked_role
+                                 the issue or pull request that tracks it, who named it, and that
+                                 person's role_of, or all null
+
+    Whether the comments say what a record says is not checked.
+    """
     checked_pr(pr_url)
     directory = os.path.join(tmp_dir, "raised")
     try:
@@ -3655,6 +3537,10 @@ def cmd_participants(pr_url):
 
 
 def cmd_fixes(pr_url, tmp_dir, document):
+    """Writes <tmp_dir>/fix-commits.jsonl, a record file with a commit record, newest first, for
+    each commit past the document's head on its branch, or on HEAD without one: sha, subject,
+    files. head_ref is null when the branch's name holds a character unsafe to show in a command.
+    """
     pr = checked_pr(pr_url)
     header, _ = checked_document(pr, document)
     branch = header.get("branch")
@@ -3745,6 +3631,19 @@ def gate_replies(draft, post):
 
 
 def cmd_replies(pr_url, tmp_dir, document, lang):
+    """Writes <tmp_dir>/replies.jsonl, a replies file, from the verification in document and the
+    targets in <tmp_dir>/prior.jsonl. A replies file is a record file with no kind in its
+    metadata line, whose reply records, whether made here or by /cgh:respond, hold:
+
+        kind, target_id  thread, review, or issue_comment with the ID of the comment it answers, or
+                         issue with null
+        finding_ids      the findings it speaks of
+        body, post_body  its text in the preview's language and, when it differs, as it goes out
+        selected         whether it goes out, true when left out
+        verified         those of finding_ids it marks verified
+        commit, results  written here alone: the short SHA, and id, head, result, and quote of each
+                         finding, by which wording checks that a rewrite drops nothing
+    """
     pr = checked_pr(pr_url)
     header, findings = checked_document(pr, document)
     labels = labels_for(lang)

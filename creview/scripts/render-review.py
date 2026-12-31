@@ -1,33 +1,25 @@
 #!/usr/bin/env python3
 """render-review.py — Append metadata before <!-- /METADATA(id) --> markers
-in a parallel-review document, sourced from an events.jsonl event log.
+in a creview review document, sourced from an events.jsonl event log.
 
 Usage:
     python3 render-review.py <markdown-input> <events-jsonl> <markdown-output>
 
-The output may be the same path as the input (in-place rewrite supported).
-If <events-jsonl> is empty (file exists but no events), the markdown is copied
-through unchanged. If the path does not exist, the script errors out — this
-catches Windows path mismatches (Git Bash's /tmp vs Python's /tmp).
+The output may be the same path as the input. An empty <events-jsonl> leaves the
+markdown unchanged; a missing one is an error.
 
-events.jsonl format (one JSON object per line):
+events.jsonl format (one JSON object per line; of the same (id, field), the last wins):
     {"id": "C-1", "field": "triage",       "value": "🔧 Will Fix"}
     {"id": "C-1", "field": "estimate",     "value": "Direct"}
     {"id": "C-1", "field": "status",       "value": "🟢 Fixed"}
     {"id": "C-2", "field": "verification", "value": "✓ Verified"}
 
-Behavior:
-- Existing content between markers is preserved (no parsing of metadata lines).
-- New events are inserted in fixed order (triage → estimate → status → verification)
-  immediately before the closing marker.
-- Same (id, field) pair in events: last write wins.
-- A line break in a value is folded into a space, so a value never starts a line of
-  its own.
-- Events for IDs whose closing marker is not found are appended at the end of the
-  output as an "## Orphan Metadata" section.
-- The script does NOT deduplicate; running it twice with the same events produces
-  duplicate metadata lines. Each (id, field) is expected to be set at most once
-  per markdown lifecycle (one render-respond run + one render-resolve run per round).
+Existing metadata is kept as it is and not deduplicated: running the script twice with
+the same events produces duplicate metadata lines. Each (id, field) is expected to be
+set at most once in a document: triage and estimate by /creview:triage, status by
+/creview:respond, and verification by /creview:resolve.
+
+Events for IDs with no closing marker go to an "## Orphan Metadata" section at the end.
 """
 
 import json
