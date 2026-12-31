@@ -258,7 +258,8 @@ scratch repository: they post to GitHub under your account.
 - `/cgh:respond`, and `/creview:triage` with the pull request URL, on a pull request whose second
   gate review lists the results of the first one's findings.
   Run `/cgh:gate` on a pull request with two bugs on changed lines and a description that claims a
-  change the diff does not make, and post it.
+  change the diff does not make, and post it. Do not state in the description the behavior the bugs
+  break: the gate would also report each bug as a claim the code contradicts.
   Then post by hand a Comment review with no inline comments, whose body is more than 40,000
   characters of visible text that states no problem, within GitHub's limit of 65,536.
   Then fix one bug, add to the description a second claim of a change the diff does not make, push,
