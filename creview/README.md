@@ -376,8 +376,9 @@ the document has the agent files only when it is `on`.
 - The bundled `pr-comment-compiler` turns inline review comments, review bodies,
   and conversation comments that point out a problem in the code or ask for a
   change into findings.
-  - It leaves out approvals, questions that state no problem, and CI and bot
-    status reports.
+  - It leaves out approvals, questions that state no problem, CI and bot status
+    reports, and passages of a review body or conversation comment that only
+    report the state of a finding raised in another comment.
   - It restates each finding in your chat language, with a severity from the
     consequence the comment describes.
   - A reply claiming that a problem is fixed stays in the finding as an
