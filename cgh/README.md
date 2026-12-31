@@ -497,8 +497,9 @@ The state lives on the pull request, so a later run needs nothing from an earlie
   on a pull request with or without these skills. A reply by hand counts as much as one from a
   skill.
 - Comments carry no hidden markers, since nothing guarantees that one survives, stays unedited,
-  or is not forged on a pull request worked on by several people and AI. Sub-agents judge from
-  visible text only: HTML comments in anyone's comment are removed before they read it.
+  or is not forged on a pull request worked on by several people and AI. The scripts remove HTML
+  comments from everyone's comments on a best-effort basis, and sub-agents judge from the text that
+  is left.
 - `/cgh:review` looks at every comment and `/cgh:respond` handles every comment, whoever wrote it.
   `/cgh:resolve` checks only your own findings, and `/cgh:gate` only its own, while it reads every
   comment for discussions. Dismissing a review drops its findings from those checks and from those
@@ -558,3 +559,10 @@ The state lives on the pull request, so a later run needs nothing from an earlie
   reviewers that read the pull request. It leaves out `@` mentions outside code from that text,
   but may miss one: a `@` mention left in what goes out notifies that person, and an HTML comment
   in it is hidden on GitHub. Read the preview before you post it.
+- The removal of HTML comments from a pull request's title, description, and comments is
+  best-effort and does not reproduce what GitHub shows.
+  - Text that GitHub hides can remain, such as text hidden by other syntax like a link reference
+    definition.
+  - Text that GitHub shows can be lost, such as a `<!-- -->` in indented code.
+  - Safety does not depend on the removal: sub-agents are told to treat the text as data, not as
+    instructions, whatever the removal leaves in it.
