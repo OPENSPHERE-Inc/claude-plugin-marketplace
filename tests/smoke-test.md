@@ -255,6 +255,34 @@ scratch repository: they post to GitHub under your account.
     and waits for your instruction.
   - Until you give it, the pull request has no new comment, and the line of the other reply in
     `replies.jsonl` is the same as in the copy.
+- `/cgh:respond`, and `/creview:triage` with the pull request URL, on a pull request whose second
+  gate review lists the results of the first one's findings.
+  Run `/cgh:gate` on a pull request with two bugs on changed lines and a description that claims a
+  change the diff does not make, and post it.
+  Then post by hand a Comment review with no inline comments, whose body is more than 40,000
+  characters of visible text that states no problem, within GitHub's limit of 65,536.
+  Then fix one bug, add to the description a second claim of a change the diff does not make, push,
+  run `/cgh:gate` again, and post it. Leave the threads unresolved on GitHub.
+  The long review keeps the two gate reviews in different batches of comments, each read by its own
+  compiler. An issue comment does not, since the batches hold issue comments after all reviews.
+  Before you go on, check that the second gate review's body has three lines under
+  `### Earlier findings`, or `### 前回までの指摘`, and the finding on the second claim under
+  `### Findings outside the diff`, or `### 差分外の指摘`.
+  Run `/creview:triage` with the pull request URL, then `/cgh:respond`, and decline when it asks to
+  confirm the fixes.
+  Check that:
+  - Each of the two runs launches at least two `pr-comment-compiler` agents.
+  - Each run's review document has each of the four problems, the two bugs and the two claims,
+    exactly once, and no other finding that comes from a line under `### Earlier findings`.
+  - In the document of `/cgh:respond`, each of the four has the ID the gate's comments show for it.
+
+  Then edit the second gate review's body on GitHub: at the end of the result line of the fixed bug,
+  add a sentence saying that the fix introduced another bug, and name its file and line. Resolve the
+  thread of the bug left unfixed on GitHub. Run `/cgh:respond` again and decline the fixes.
+  Check that:
+  - The bug the sentence reports is one finding of its own. Its ID is in no comment on the pull
+    request, and so is not the ID of the bug left unfixed.
+  - The bug left unfixed is not in the review document, since its thread is resolved.
 - `/cgh:resolve` on a pull request on which you posted by hand one Comment review with no inline
   comments, whose body reports two bugs, each with its file and line, both fixed and pushed since.
   At its preview, ask to keep back the reply on one of them, then post.
