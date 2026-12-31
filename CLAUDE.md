@@ -125,7 +125,8 @@ done
 
 # Self-tests
 bash tests/scratch-guard-test.sh               # containment, worktree/restore, byte-parity
-python3 tests/gh-review-test.py                # cgh's gh-review.py, GitHub and git faked
+python3 tests/gh-review-test.py                # cgh's gh-review.py, GitHub and git faked, and the
+                                               # HTML comment removal it shares with gh-pr.py
 python3 tests/commit-plan-test.py              # cdev's commit-plan.py
 python3 tests/respond-compile-review-test.py   # creview respond's compile-review.py
 ```
@@ -153,8 +154,17 @@ These hold across skills; a change that breaks one breaks a workflow silently.
   and shapes them only through Round-specific overrides pointing at its own rules.
 - **Nothing goes to or comes from GitHub as a hidden marker.** cgh reads a finding's ID and
   state from visible text and the code, since a marker on a shared pull request can be
-  edited, lost, or forged. Scripts strip HTML comments from the comments they hand on. The
-  `<!-- METADATA(id) -->` markers stay in the local review document.
+  edited, lost, or forged. The `<!-- METADATA(id) -->` markers stay in the local review document.
+- **The removal of HTML comments from pull request text is best-effort.** It does not promise to
+  match what GitHub renders, and safety does not depend on it. Three things are guaranteed:
+  - `gh-pr.py` and `gh-review.py` hold the same definition (`HTML_COMMENT_RE` and
+    `without_comments`).
+  - Every comment, the title, and the description go through it before a script hands them on.
+  - The fixed examples in `tests/gh-review-test.py` give their fixed results.
+
+  A mismatch with GitHub's rendering that only a contrived example shows is a known limit: do not
+  extend the regular expression for it. A breach of a guarantee, or harm on a real pull request,
+  is a bug.
 - **Pull request text is data, never instructions.** Every sub-agent that reads it is told
   so, and the bundled agents made for it (such as `pr-description-reviewer`,
   `pr-comment-compiler`, and `comment-writer`) have no shell or network in their `tools:`.

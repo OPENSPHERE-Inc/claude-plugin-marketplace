@@ -27,10 +27,11 @@ Usage:
 Every subcommand refuses a pull request whose repository on its host is not a remote of
 this clone, before it calls gh.
 
-Nothing this script reads is taken from HTML comments: it removes them, for everyone, from all it
-hands on. What a comment means, finding IDs included, is judged from its visible text by whoever
-reads the files this script writes. Text it posts goes out as written. The patches and the file
-copies of history are code, handed on as they are.
+The pull request's title, description, and comments, whoever wrote them, go through
+without_comments, a best-effort removal of HTML comments, before this script hands them on. What a
+comment means, finding IDs included, is judged by whoever reads the files this script writes, from
+the text the removal leaves, called visible text here. Text it posts goes out as written. The
+patches and the file copies of history are code, handed on as they are.
 
 Every .jsonl file is JSON Lines, each line one JSON object that no line break splits, in one of two
 layouts. A single-object file is one line that holds the whole object. A record file holds one
@@ -388,10 +389,10 @@ LOCATION_RE = re.compile(r"(.+?):([0-9]+)(?:[-–,].*)?")
 HUNK_RE = re.compile(r"@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@")
 # What starts a Markdown block at the beginning of a paragraph of a review document.
 BLOCK_START_RE = re.compile(r"#{1,6}(?:\s|$)|[-+*](?:\s|$)|>|`{3}|~{3}|<[A-Za-z/!?]")
-# GitHub hides comments outside code: <!--> and <!---> are whole comments; a comment that starts a
-# line crosses blank lines and, never closed, hides the rest; one opened mid-line ends at a blank
-# line. Scanning from the left keeps code from hiding what a comment opened first, and a comment
-# from hiding code; a code span ends at a blank line or a list item.
+# A fixed approximation, not GitHub's rendering. A comment is <!--> or <!---> alone, one that starts
+# a line, which crosses blank lines and, never closed, runs to the end, or one opened mid-line and
+# closed before a blank line. A code span closes before a blank line or a list item. The scan goes
+# from the left, so of code and a comment, the one that starts first wins.
 HTML_COMMENT_RE = re.compile(
     r"(?P<code>^ {0,3}(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?"
     r"(?:^ {0,3}(?P=fence)[`~]*[ \t]*\r?$|\Z)"

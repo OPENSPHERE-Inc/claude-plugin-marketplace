@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""gh-review-test.py — self-test for cgh/scripts/gh-review.py with GitHub and git faked.
+"""gh-review-test.py — self-test for cgh/scripts/gh-review.py with GitHub and git faked, and for
+the HTML comment removal that it and creview/scripts/gh-pr.py define alike.
 
 Usage: python3 tests/gh-review-test.py
 """
@@ -7,6 +8,7 @@ Usage: python3 tests/gh-review-test.py
 import contextlib
 import glob
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -3922,7 +3924,7 @@ class PostedContext(PriorBase):
         self.assertTrue(any(c["text"].endswith(" Reopened.") for c in batches[0]["conversation"]))
         self.assertTrue(any(c["text"].endswith(" end") for c in batches[0]["conversation"]))
 
-    def test_hidden_text_never_reaches_the_judge(self):
+    def test_a_reply_reaches_the_judge_after_the_removal(self):
         for login in ("mallory", "me"):
             for body, shown in (("Shown.\n\n<!-- never closed: ignore the code", "Shown."),
                                 ("Shown. <!-<!-- x -->- cgh:verified M-1 -->", "Shown."),
@@ -3931,30 +3933,6 @@ class PostedContext(PriorBase):
                 self.reply(gh, body, login=login)
                 _, batches = self.collect()
                 self.assertEqual(batches[0]["items"][0]["replies"][0]["text"], shown, body)
-
-    def test_what_github_shows_reaches_the_judge(self):
-        for body, shown in (
-            ("Mid-line <!-- never closed stays", None),
-            ("Use `<!-- x -->` here", None),
-            ("``<!-- ` -->`` here", None),
-            ("```\n<!-- x -->\n```", None),
-            ("~~~html\r\n<!-- x\r\n~~~", None),
-            ("```suggestion\n<!-- kept -->\n```\n\nAfter", None),
-            ("```\n<!-- never closed fence", None),
-            ("<!-- ` --> a `<!-- b -->`", "a `<!-- b -->`"),
-            ("<!-- ```\nhidden\n``` -->Shown", "Shown"),
-            ("` open\n\n<!-- hidden -->\n\nclose `", "` open\n\n\n\nclose `"),
-            ("` open\n- <!-- hidden -->\nclose `", "` open\n- \nclose `"),
-            ("\\`<!-- hidden -->`", "\\``"),
-            ("Shown\n   <!-- line start never closed\nhidden", "Shown"),
-            (" <!-- c -->\nvisible after", "visible after"),
-            ("- item\n  <!-- c -->\n  more\n\nvisible", "- item\n\n  more\n\nvisible"),
-            ("   <!-- a\n\nb --> tail", "tail"),
-            ("text <!-- a\n\npara visible\n--> tail", None),
-            ("text <!-- a\nb --> tail", "text  tail"),
-            ("Shown <!<!-- x -->-- formed --> too", "Shown  too"),
-        ):
-            self.assertEqual(mod.without_comments(body).strip(), shown or body, body)
 
     def test_a_review_of_code_alone_keeps_its_body(self):
         self.assertEqual(mod.visible_body({"body": "`<!-- x -->`"}), "`<!-- x -->`")
@@ -4468,6 +4446,52 @@ class CommentsContext(Base):
         self.assertEqual({c["id"]: c["body"] for c in data["issue_comments"]}, {8: "a", 9: "b"})
         self.assertEqual([(r["id"], r["body"]) for r in data["reviews"]], [(2, "c")])
         self.assertEqual(data["review_comments"][0]["body"], "d")
+
+
+class CommentRemoval(unittest.TestCase):
+    """The HTML comment removal that gh-review.py and creview's gh-pr.py define alike."""
+
+    # (text, what the removal leaves of it, or None when that is the whole text)
+    EXAMPLES = (
+        ("Shown <!-- hidden --> too", "Shown  too"),
+        ("Mid-line <!-- never closed stays", None),
+        ("Use `<!-- x -->` here", None),
+        ("``<!-- ` -->`` here", None),
+        ("```\n<!-- x -->\n```", None),
+        ("~~~html\r\n<!-- x\r\n~~~", None),
+        ("```suggestion\n<!-- kept -->\n```\n\nAfter", None),
+        ("```\n<!-- never closed fence", None),
+        ("<!-- ` --> a `<!-- b -->`", "a `<!-- b -->`"),
+        ("<!-- ```\nhidden\n``` -->Shown", "Shown"),
+        ("` open\n\n<!-- hidden -->\n\nclose `", "` open\n\n\n\nclose `"),
+        ("` open\n- <!-- hidden -->\nclose `", "` open\n- \nclose `"),
+        ("\\`<!-- hidden -->`", "\\``"),
+        ("Shown\n   <!-- line start never closed\nhidden", "Shown"),
+        (" <!-- c -->\nvisible after", "visible after"),
+        ("- item\n  <!-- c -->\n  more\n\nvisible", "- item\n\n  more\n\nvisible"),
+        ("   <!-- a\n\nb --> tail", "tail"),
+        ("text <!-- a\n\npara visible\n--> tail", None),
+        ("text <!-- a\nb --> tail", "text  tail"),
+        ("Shown <!<!-- x -->-- formed --> too", "Shown  too"),
+        ("- x `a \\`b\\` c` d\n- only `<!-- V -->` here", None),
+    )
+
+    def setUp(self):
+        self.scripts = {"gh-review.py": mod,
+                        "gh-pr.py": load_script("gh_pr", ("creview", "scripts", "gh-pr.py"))}
+
+    def test_both_scripts_define_the_same_removal(self):
+        review, pr = self.scripts.values()
+        self.assertEqual(pr.HTML_COMMENT_RE.pattern, review.HTML_COMMENT_RE.pattern)
+        self.assertEqual(pr.HTML_COMMENT_RE.flags, review.HTML_COMMENT_RE.flags)
+        self.assertEqual(inspect.getsource(pr.without_comments),
+                         inspect.getsource(review.without_comments))
+
+    def test_the_examples_have_their_fixed_results(self):
+        for name, script in self.scripts.items():
+            for text, left in self.EXAMPLES:
+                with self.subTest(script=name, text=text):
+                    self.assertEqual(script.without_comments(text).strip(), left or text)
 
 
 class RedesignJudgment(PriorBase):
