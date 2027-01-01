@@ -784,7 +784,9 @@ a missing file as an error. The end reason is one of:
   divergence gate's pause, at the `--confirm` estimate summary before a round's
   fixes, or at the `--confirm-round` wait before the next round starts.
 - `error` — the run stopped on an error, in a phase as described above, in the
-  divergence gate or the final report's compilation, or during initialization.
+  divergence gate or the final report's compilation, or during initialization,
+  or, under `--worktree`, because the session was no longer in the worktree
+  when it resumed after a break and could not return to it.
   The run then writes no final report.
 
 `/creview:rounds` takes a `--worktree[=branch]` option (default OFF) that runs

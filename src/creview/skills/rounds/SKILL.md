@@ -34,7 +34,9 @@ allowed-tools: Agent, ExitWorktree, Read, Write, Glob, Grep, Bash(cd:*), Bash(gr
 セットアップ:
 
 1. `${CLAUDE_PLUGIN_ROOT}/scripts/worktree.sh create {branch}` を実行する（`{branch}`: オプションの値またはそのデフォルト）。出力される `main_root=` / `worktree_path=` / `branch=` の各行を 3 つとも保持する。非ゼロ終了した場合はそのエラーを表示してスキルを終了する。
-2. Bash の `cd {worktree_path}` でセッションをワークツリーへ移す。以降に起動するサブエージェントはそこで作業する。続けて別の Bash 呼び出しで `git rev-parse --show-toplevel` が `{worktree_path}` を出力することを確認し、出力しない場合は作業ディレクトリが持続していないので、ティアダウンを実行して終了する。ティアダウンまでは、ほかに素の `cd` を実行しない: セッション全体と以降に起動するサブエージェントの作業ディレクトリが動く。別のディレクトリにはコマンド自身のオプション（例: `git -C dir`）かサブシェルで到達する。`rules/scratch-root.md` の `ExitWorktree` を除き、`EnterWorktree` / `ExitWorktree` は使わない: その隔離はワークツリー外（メイン作業ツリーの `.claude/tmp/` を含む）への Write / Edit を拒否する。
+2. Bash の `cd {worktree_path}` でセッションをワークツリーへ移す。以降に起動するサブエージェントはそこで作業する。続けて別の Bash 呼び出しで `git rev-parse --show-toplevel` が `{worktree_path}` を出力することを確認し、出力しない場合は作業ディレクトリが持続していないので、ティアダウンを実行して終了する。ティアダウンまでは、下記の作業ディレクトリの確認が行うものを除き、ほかに素の `cd` を実行しない: 素の `cd` はセッション全体と以降に起動するサブエージェントの作業ディレクトリを動かす。別のディレクトリにはコマンド自身のオプション（例: `git -C dir`）かサブシェルで到達する。`rules/scratch-root.md` の `ExitWorktree` を除き、`EnterWorktree` / `ExitWorktree` は使わない: その隔離はワークツリー外（メイン作業ツリーの `.claude/tmp/` を含む）への Write / Edit を拒否する。
+
+作業ディレクトリの確認 — 中断の後に再開したセッションは開始時のディレクトリに戻っていることがあり、その場合、以降のすべてがエラーなしに誤ったツリーで動く。セットアップの後からティアダウンまで、中断の後にターンが再開するたび（ユーザーのメッセージ、サブエージェントの報告、または完了通知）、サブエージェントを起動するか、結果が作業ディレクトリに依存するコマンドを実行する前に、`git rev-parse --show-toplevel` が `{worktree_path}` を出力することを確認する。出力しない場合は `cd {worktree_path}` を実行し、別の Bash 呼び出しで再度確認する。それでも出力しない場合は、ユーザーの指示にかかわらず以降の作業を行わない: トリアージフェーズの `{tmp_dir}`（ステップ 2.2 手順 6）をまだ保持していれば削除し、`{end_reason}` を `error` にし、ステップ 3 を飛ばしてステップ 4 へ進む。
 
 パスの基点: `--worktree` の有無によらず、`${CLAUDE_PLUGIN_ROOT}/rules/scratch-root.md` が `{start_root}` と `{scratch_root}`、および各パスの基点を確定する: 出力ベースパスと `--result` は同ルールの出力先である。`--worktree` を指定しない場合、`{main_root}` は `(該当なし)` とする。セッションがリンクワークツリーで始まった場合も同じである: この実行が作ったツリーではない。
 
@@ -51,7 +53,7 @@ allowed-tools: Agent, ExitWorktree, Read, Write, Glob, Grep, Bash(cd:*), Bash(gr
 - `max-rounds` — 最終ラウンドが次のラウンドに進む条件を満たし、ラウンドカウンターが `--max-rounds` を超えた。
 - `divergence` — `--on-divergence stop` で、ステップ 2.2 手順 8 が発散によりラウンドループを止めた。または、混在の発散のラウンド（ステップ 2.2 手順 4.3）の後で 2.6 がラウンドループを終えた。
 - `user-stop` — ステップ 2.2 手順 5、または 2.6 の `--confirm-round` の待機で、ユーザーがループの停止を指示した。
-- `error` — フェーズの `error` で実行を終えた（ステップ 2 冒頭。§ フェーズサブエージェントの起動 がそれとして扱うものを含む）。または、ステップ 1 の手順 3 より後でスキルが終了した。
+- `error` — フェーズの `error` で実行を終えた（ステップ 2 冒頭。§ フェーズサブエージェントの起動 がそれとして扱うものを含む）。§ ワークツリー の作業ディレクトリの確認が失敗した。または、ステップ 1 の手順 3 より後でスキルが終了した。
 
 ## 結果ファイル（`--result`）
 
@@ -74,7 +76,7 @@ allowed-tools: Agent, ExitWorktree, Read, Write, Glob, Grep, Bash(cd:*), Bash(gr
 - `divergence_report_path`: `{divergence_report_path}`（ステップ 2.2 手順 4.2。`--on-divergence` の値に寄らない）。レポートを保持していない場合は null。
 - `doc_paths`: レビューフェーズが返した非 null の `doc_path` すべてをラウンド順に並べたもの。
 - `workflow_warnings` / `prompt_warnings`: 2.3 / 2.5 で各ラウンドの記録用に保持した（中断したラウンドの分を含む）`workflow_warning` ごとの `{round, warning}` と、`prompt_warning` ごとの `{round, source, warning}`。ない場合は `[]`。
-- `error`: `{end_reason}` が `error` でなければ null。`error` なら `{round, phase, message}`。`round` は実行が止まったラウンドで、`final-report` では最終ラウンド、`init` では null。`phase` は、フェーズの error（ステップ 2.5 での再実行を含む）では `review`、`triage`、`respond`、`resolve` のいずれか、ステップ 2.2 の検出・調査サブエージェントでは `divergence`、ステップ 3 のサブエージェントでは `final-report`、ステップ 1 での終了では `init`。`message` は返された `error`、または表示したエラー。
+- `error`: `{end_reason}` が `error` でなければ null。`error` なら `{round, phase, message}`。`round` は実行が止まったラウンドで、`final-report` では最終ラウンド、`worktree` ではレビューフェーズを起動した最後のラウンド（1 つもなければ null）、`init` では null。`phase` は、フェーズの error（ステップ 2.5 での再実行を含む）では `review`、`triage`、`respond`、`resolve` のいずれか、ステップ 2.2 の検出・調査サブエージェントでは `divergence`、ステップ 3 のサブエージェントでは `final-report`、作業ディレクトリの確認（§ ワークツリー）の失敗では `worktree`、ステップ 1 での終了では `init`。`message` は返された `error`、または表示したエラー。`worktree` では、期待した `{worktree_path}` と確認が出力したもの。
 - `kept_worktree`: ティアダウンが残したワークツリーのパス。それ以外は null。
 
 パスはすべて絶対パスで書く。
@@ -207,7 +209,7 @@ Round 2 開始（前ラウンドのレビュードキュメントは渡さない
    3. ドキュメントの発散: `--strict-docs` を指定しない `--on-divergence stop` では、手順 4.2 が返した `report_path` が実在するファイルを指せばそれを、そうでなければ null を `{docs_report_path}` とし、`docs_count` が 1 以上で `divergence_count` と等しいドキュメントのみの発散のラウンドか、`docs_count` が 1 以上で `divergence_count` より小さく、`{docs_report_path}` が null でない混在の発散のラウンドを、ドキュメントの発散のラウンドとする。それ以外の実行では、どのラウンドもドキュメントの発散のラウンドではない。ドキュメントの発散のラウンドを、種類と `{docs_report_path}` とともに `{docs_divergence_rounds}` に加え、`{docs_report_path}` が null でなければ、その種類に応じた下記の修正方針を、`{docs_report_path}` を埋めて、今ラウンドの 2.3 と 2.4、およびステップ 2.5 での 2.2 / 2.3 / 2.4 の再実行のオーバーライドに加える。
       - ドキュメントのみの発散のラウンド: `発散の修正方針: 発散調査レポート {docs_report_path} がドキュメントの発散と示す各発散について、その推奨修正案を、案が担い手として名指しする今ラウンドの指摘を通じて適用する。各担い手は、自身の Plan が求める変更の代わりに、案がそれを担い手として名指しするファイルへの案の変更を行う。そのような発散にある今ラウンドの指摘のうちその案が担い手として名指ししないものと、案が Won't Fix とする指摘は、修正対象から外す。指摘の Triage や Estimate と異なる箇所では、この方針を優先する。`
       - 混在の発散のラウンド: ドキュメントのみの発散のラウンドの方針に続けて `今ラウンドの修正対象には、それらの案が担い手として名指しする指摘だけを選ぶ。`
-5. ユーザー確認: ここでは、ドキュメントの発散のラウンド（手順 4.3）を、手順 4 が発散を検出しなかったラウンドとして扱う。`--on-divergence stop` で手順 4 が発散を検出したラウンドでは、何も提示せず、何も待たない。それ以外では、以下のいずれかに該当する場合、該当するものをまとめてユーザーに提示し、続行の指示を待つ。
+5. ユーザー確認: ここでは、ドキュメントの発散のラウンド（手順 4.3）を、手順 4 が発散を検出しなかったラウンドとして扱う。`--on-divergence stop` で手順 4 が発散を検出したラウンドでは、何も提示せず、何も待たない。それ以外では、以下のいずれかに該当する場合、該当するものをまとめてユーザーに提示し、続行の指示を待つ。`--worktree` 指定時は、その返答に従って動く前に作業ディレクトリの確認（§ ワークツリー）を行う。
    - 今回の手順 4 が発散を 1 件以上検出した（`--confirm` の状態に寄らない）: 発散パターンを検出した旨と、`report_path` を Read した内容。
    - `--confirm` が有効で、`error` が null かつ Maintain / Alternative が 1 件以上ある: `summary_path` を Read した内容。
 6. `tmp_dir` が非 null の場合、`summary_path` を含むフェーズの作業用ディレクトリを削除する（`del-tmp.sh` は削除済みのターゲットを読み飛ばすため、`error` 経路も個別扱いは不要）:
@@ -276,7 +278,7 @@ Round 2 開始（前ラウンドのレビュードキュメントは渡さない
 1. ラウンドカウンターが `--max-rounds` 以下である。
 2. 今ラウンドの対応フェーズ実行（ステップ 2.3、またはステップ 2.5 の attempt の手順 2）のいずれかが `code_changed` を true で返した。`--strict-docs` を指定しない場合は、その同じ戻り値の `docs_only` が false であることも要する。対応フェーズが 1 度も実行されなかった場合は false として扱う。
 
-条件を満たし、かつ `--confirm-round` が有効な場合は、ステップ 2.1 へ戻る前にユーザーの続行の指示を待つ。ユーザーが代わりにループの停止を指示した場合は、次のラウンドを始めずステップ 3 へ進む。
+条件を満たし、かつ `--confirm-round` が有効な場合は、ステップ 2.1 へ戻る前にユーザーの続行の指示を待つ。ユーザーが代わりにループの停止を指示した場合は、次のラウンドを始めずステップ 3 へ進む。`--worktree` 指定時は、どちらの指示でも、それに従って動く前に作業ディレクトリの確認（§ ワークツリー）を行う。
 
 満たさない場合は最終レポート生成へ進む。
 

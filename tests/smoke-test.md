@@ -82,6 +82,41 @@ marketplace and exercise the scenarios below.
   Check that:
   - The review documents and the final report of the first run are in `.claude/tmp/detached/`.
   - Those of the second run are in `.claude/tmp/detached_1/`.
+- `/creview:rounds --worktree --confirm --confirm-round --result {path}` on a branch whose only
+  change is a small, committed one with a bug in it.
+  Start the session at the main working tree's root, with that branch checked out and an uncommitted
+  change to a tracked file there.
+  Record what `git rev-parse HEAD` and `git diff` print in the main working tree.
+  At each wait, first send a message that has Claude run only a `cd` to the main working tree's
+  root, then tell it to continue in a separate message.
+  Check that:
+  - After each instruction to continue, `git rev-parse --show-toplevel` in the session prints the
+    worktree's path before the next sub-agent starts.
+  - The commits of the fixes are on the worktree's branch, which the run reports.
+  - In the result file's `round_start_revs`, the first entry is the recorded `HEAD`, and the second
+    is a commit the run added to that branch.
+  - The result file's `error` is null.
+  - `git rev-parse HEAD` and `git diff` in the main working tree print what they did before the run.
+- `/creview:rounds` once more with the options of the previous run, from the same branch, `HEAD`,
+  and uncommitted change.
+  At the first `--confirm` wait, have Claude run the same `cd`, move the worktree's directory out of
+  the repository yourself, and then tell Claude to continue.
+  Delete the moved directory after the checks: the teardown removes only the worktree's
+  registration.
+  Check that:
+  - No fix phase starts, and the result file's `final_report_path` is null.
+  - In the result file, `end_reason` is `error`, `error.phase` is `worktree`, and `error.round`
+    is 1.
+  - No branch has a new commit, and the uncommitted change in the main working tree is still there.
+- `/creview:rounds` again with the options of the previous two runs, from the same branch, `HEAD`,
+  and uncommitted change, this time with a real break.
+  At each wait, exit Claude Code, start it again with `claude --resume` at the main working tree's
+  root, and tell it to continue.
+  Check that:
+  - After each resume, the first `git rev-parse --show-toplevel` in the session prints the main
+    working tree's root. When it prints the worktree's path, the resume kept the working directory,
+    and the run does not exercise the return to the worktree.
+  - The checks of the first of these runs, in which the session returns to the worktree, hold.
 - `/cdev:coding`, in a runtime with background subagents and inter-agent messaging, on each of
   the following:
   - A task without AI-facing prompt files.
@@ -120,6 +155,19 @@ marketplace and exercise the scenarios below.
     - The worktree is removed with no uncommitted change left.
     - The result file's `commit_count` equals the number of commits.
     - The result file's `commit_warning` is null.
+  - A small task run with `--worktree` and `--result`, from a main working tree that holds an
+    uncommitted change to a tracked file.
+    Start the session at the main working tree's root, and record what `git rev-parse HEAD` and
+    `git diff` print there.
+    Once while the design cell works and once while QA runs, send a message that has Claude run only
+    a `cd` to the main working tree's root.
+    Check that:
+    - After each of the two messages, the session is back in the worktree before it next spawns a
+      teammate, takes a diff, or commits.
+    - The commits are on the worktree's branch, which the run reports.
+    - The result file's `aborted` and `commit_warning` are null.
+    - `git rev-parse HEAD` and `git diff` in the main working tree print what they did before the
+      run.
   - A task run with `--commit` and without `--worktree`, given an `--output` directory in the
     repository outside `.claude/tmp` and an untracked `--handoff` file in the repository.
     Check that:
