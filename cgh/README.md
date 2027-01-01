@@ -86,6 +86,10 @@ two review documents into one, with the pull request stage's findings first.
   behavior, changes the review could not read, and work left undone in the code with no issue
   recording it, such as a `TODO` or a follow-up a code comment promises. The focus is in
   [rules/gate-focus-code.md](rules/gate-focus-code.md).
+  - With or without `--strict-docs`, a security problem the change adds to a project memory file,
+    such as `CLAUDE.md`, `CLAUDE.local.md`, or `AGENTS.md`, counts as a problem in the code, since
+    agents load that file as instructions. Examples are an instruction to run a script fetched
+    from an external URL and one to send secrets to an outside destination.
   - Without `--strict-docs`, a `TODO` or a promised follow-up in a prose comment, described below,
     is raised but does not block by itself (see the blocking points below).
   - With `--strict-docs`, it also looks in documentation text, described below, for a statement
@@ -161,7 +165,8 @@ posted comment shows which, next to its severity:
   - A finding about a problem in documentation text, as described above. This includes a `TODO`
     or `FIXME` in a prose comment with no issue recording it and a follow-up a prose comment
     promises, which the code stage raises as work left undone. A finding that also reports broken
-    code, a regression, or a security problem outside documentation text is not one.
+    code, a regression, or a security problem outside documentation text is not one, and neither
+    is one that reports a security problem in a project memory file.
   - A finding that also reports a failed check, an unsettled discussion, or a change the review
     could not read is of neither kind. A finding not clearly of either kind is judged by the
     points below.
@@ -180,7 +185,9 @@ posted comment shows which, next to its severity:
   special condition normal use does not reach or in a very short window, and deferring it is
   evident from the description or from a decline by the assignees or, with none, the author.
 - A problem in documentation text, as the first point describes it:
-  - Without `--strict-docs`, it does not block, even a security problem.
+  - Without `--strict-docs`, it does not block, even a security problem. The exception is a
+    security problem in a project memory file, which is judged by the point on security problems
+    above.
   - With `--strict-docs`, it is judged by the points above as a problem in code.
     - A TODO / FIXME / WIP note in it or a follow-up it promises is work left undone, and a
       security problem in it is a security problem.
@@ -458,6 +465,9 @@ that the code contradicts blocks, as does a `TODO` in a comment with no issue re
 deferral makes a contradicted statement non-blocking only when it misleads only about a case
 normal use does not reach. Without `--strict-docs`, those findings do not block, apart from the
 exceptions listed there.
+One of them is a security problem the change adds to a project memory file, such as `CLAUDE.md` or
+`AGENTS.md`: with or without the option, it is reported and blocks as a security problem in code
+does.
 
 An earlier gate finding keeps the judgment it was posted with: a finding on the description or
 on documentation text that a run with `--strict-docs` posted as blocking still blocks a later
