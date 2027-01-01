@@ -82,10 +82,13 @@ Write every path as an absolute path.
 ## Review document file naming
 
 - Format: `{base-path}/{branch-dir}/review-round{N}.md`
-- Branch name retrieval: get the current branch name with `git branch --show-current`.
-- The branch name is treated as a directory path — the entire branch name (including `/`) becomes the directory hierarchy.
-- On re-runs on the same branch, append a sequential number `{branch-name}_1`, `{branch-name}_2`, ... to the suffix (smallest non-existing number).
+- Branch name retrieval: get the current branch name with `git branch --show-current`. When it prints nothing (detached HEAD), use `detached`.
+- Before using the name in a path or a command, replace every character in it other than a letter or a digit (non-ASCII ones included), `_`, `.`, `/`, `+`, `@`, and `-` with `_`; `{branch-name}` is the result. A branch name can hold characters the shell runs as code, and quoting the path does not prevent that.
+- `{branch-name}` is treated as a directory path — the entire name (including `/`) becomes the directory hierarchy.
+- When the directory `{base-path}/{branch-name}` already exists, append a sequential number `{branch-name}_1`, `{branch-name}_2`, ... to the suffix (smallest non-existing number).
   - Example: branch `feat/add-replay`, first run → `{base-path}/feat/add-replay/review-round1.md`, re-run → `{base-path}/feat/add-replay_1/review-round1.md`
+  - Example: branch `fix/a$(id)` → `{base-path}/fix/a__id_/review-round1.md`
+- `{branch-dir}` is the resulting name, the number included. Fix it once, in Step 1, and use it for every file of the run.
 - Default base-path: `{scratch_root}/.claude/tmp/`. Create the directory as needed.
 
 ## Review document language
@@ -165,8 +168,8 @@ On a phase error → end the round loop, skip the final step, go to Step 4
 3. Run `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry '{scratch_root}/.claude/tmp/creview-rounds-{YYYYMMDD-HHMMSS}'` (the start time), which refuses a symlinked `.claude` or `.claude/tmp`; on a non-zero exit, show its error and terminate the skill. Pass this path rather than the output directory: del-tmp.sh refuses a path outside `.claude/tmp/`.
 4. Under `--worktree`, run the setup in § Worktree.
 5. Fix `{target_dir}`, the work target every sub-agent receives: `{worktree_path}` under `--worktree`, otherwise `{start_root}`.
-6. Get the current branch name.
-7. Verify the output directory exists; if not, create it.
+6. Fix `{branch-dir}` as § Review document file naming directs.
+7. Create the output directory `{base-path}/{branch-dir}`.
 8. Set the round counter to 1, `{prev_round_rev}` to `(none)`, and `{docs_divergence_rounds}` to empty.
 
 ## Step 2 — Round loop

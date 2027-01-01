@@ -82,10 +82,13 @@ allowed-tools: Agent, ExitWorktree, Read, Write, Glob, Grep, Bash(cd:*), Bash(gr
 ## レビュードキュメントのファイル命名
 
 - 形式: `{base-path}/{branch-dir}/review-round{N}.md`
-- ブランチ名の取得: `git branch --show-current` で現在のブランチ名を取得する。
-- ブランチ名はディレクトリパスとして扱う — ブランチ名全体（`/` を含む）がそのままディレクトリ階層になる。
-- 同一ブランチでの再実行時は `{branch-name}_1`、`{branch-name}_2`、... と末尾に連番を付ける（存在しない最小番号）。
+- ブランチ名の取得: `git branch --show-current` で現在のブランチ名を取得する。出力が空（detached HEAD）の場合は `detached` を使う。
+- パスやコマンドに使う前に、名前のうち、文字と数字（非 ASCII のものを含む）、`_`、`.`、`/`、`+`、`@`、`-` 以外の文字をすべて `_` に置き換える。その結果を `{branch-name}` とする。ブランチ名はシェルがコードとして実行する文字を持ち得て、パスを引用符で囲んでも防げない。
+- `{branch-name}` はディレクトリパスとして扱う — 名前全体（`/` を含む）がそのままディレクトリ階層になる。
+- ディレクトリ `{base-path}/{branch-name}` が既に存在する場合は、`{branch-name}_1`、`{branch-name}_2`、... と末尾に連番を付ける（存在しない最小番号）。
   - 例: ブランチ `feat/add-replay` の初回 → `{base-path}/feat/add-replay/review-round1.md`、再実行 → `{base-path}/feat/add-replay_1/review-round1.md`
+  - 例: ブランチ `fix/a$(id)` → `{base-path}/fix/a__id_/review-round1.md`
+- こうして決まる名前（連番を含む）を `{branch-dir}` とする。ステップ 1 で 1 回だけ決め、この実行のすべてのファイルに使う。
 - デフォルトの base-path: `{scratch_root}/.claude/tmp/`。必要に応じてディレクトリを作成する。
 
 ## レビュードキュメントの言語
@@ -165,8 +168,8 @@ Round 2 開始（前ラウンドのレビュードキュメントは渡さない
 3. `${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh --dry '{scratch_root}/.claude/tmp/creview-rounds-{YYYYMMDD-HHMMSS}'`（開始時刻）を実行する。シンボリックリンクの `.claude` または `.claude/tmp` はこれで拒否される。非ゼロ終了した場合はそのエラーを表示してスキルを終了する。出力ディレクトリではなくこのパスを渡す: del-tmp.sh は `.claude/tmp/` の外のパスを拒否する。
 4. `--worktree` 指定時は § ワークツリー のセットアップを実行する。
 5. すべてのサブエージェントが受け取る作業対象 `{target_dir}` を確定する: `--worktree` 指定時は `{worktree_path}`、それ以外は `{start_root}`。
-6. 現在のブランチ名を取得する。
-7. 出力ディレクトリの存在を確認し、なければ作成する。
+6. § レビュードキュメントのファイル命名 に従って `{branch-dir}` を確定する。
+7. 出力ディレクトリ `{base-path}/{branch-dir}` を作成する。
 8. ラウンドカウンターを 1、`{prev_round_rev}` を `(該当なし)`、`{docs_divergence_rounds}` を空に設定する。
 
 ## ステップ 2 — ラウンドループ
