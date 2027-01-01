@@ -1403,6 +1403,20 @@ class PriorBase(Base):
         result = mod.cmd_prior(URL, self.dir, kind, doc, trust)
         return result, load(os.path.join(self.dir, "prior.jsonl")), doc
 
+    @staticmethod
+    def findings_body(lang, outside):
+        """The body of a /cgh:review review as it goes out, with a finding outside the diff when
+        `outside` is set.
+        """
+        found = [{"id": "M-8", "severity": "Major", "location": "src/a.py:20", "text": "t",
+                  "categories": "", "recommendation": []},
+                 {"id": "mi-9", "severity": "Minor", "location": "PR", "text": "t",
+                  "categories": "", "recommendation": []}]
+        draft = {"lang": lang, "head_sha": HEAD, "findings": found, "prior": []}
+        plan = {"verdict": None, "label": None, "post_label": None, "conflict": False,
+                "selected": found}
+        return mod.review_body(draft, plan, found[1:] if outside else [], True)
+
     def local(self, gh, at="head"):
         gh.git = {"rev-parse": HEAD + "\n" if at == "head" else "e" * 40 + "\n",
                   "status": "", "merge-base": "", "branch": "feature\n"}
@@ -3579,6 +3593,21 @@ class PostedContext(PriorBase):
                     self.assertEqual((result["waived"], result["demoted"], result["open"]),
                                      (["M-1"], ["M-2"], ["M-2"]))
 
+    def test_a_later_review_with_findings_does_not_back_what_someone_else_wrote(self):
+        for kind in ("review", "gate"):
+            for lang in mod.LABELS:
+                for outside in (False, True):
+                    with self.subTest(kind=kind, lang=lang, outside=outside):
+                        gh = self.finding()
+                        self.reply(gh, "Let us drop this one.", login="rev", stamp="02")
+                        gh.reviews.append({
+                            "id": 13, "state": "COMMENTED", "user": {"login": "me"},
+                            "body": self.findings_body(lang, outside),
+                            "submitted_at": "2026-01-03T00:00:00Z"})
+                        result = self.prior(kind, {"M-1": {"state": "withdrawn"}})[0]
+                        self.assertEqual((result["waived"], result["demoted"], result["open"]),
+                                         ([], ["M-1"], ["M-1"]))
+
     def test_a_result_that_shows_no_withdrawal_does_not_back_what_someone_else_wrote(self):
         def rerun(gh):
             self.gate_review(gh, 3, "en", {"M-1": "open"})
@@ -4324,6 +4353,36 @@ class Backing(PriorBase):
                 with self.subTest(heading=heading, post=post.__name__):
                     gh = self.inline_item()
                     post(gh, 3, body=f"{heading} BLOCK")
+                    self.assertEqual(self.thread_item_backing(), (True, []))
+
+    def test_the_body_of_a_review_with_findings_backs_nothing(self):
+        for lang in mod.LABELS:
+            for outside in (False, True):
+                body = self.findings_body(lang, outside)
+                for shown in (body, f"<!-- x -->\n{body}", body.replace("\n", "\r\n")):
+                    with self.subTest(body=shown):
+                        gh = self.inline_item()
+                        self.review(gh, 3, body=shown)
+                        self.assertEqual(self.thread_item_backing(), (False, []))
+                        self.review(gh, 4)
+                        self.assertEqual(self.thread_item_backing(), (True, []))
+
+    def test_a_review_by_hand_backs_it_whatever_it_says_of_findings(self):
+        for lang, labels in mod.LABELS.items():
+            line = self.findings_body(lang, False)
+            for body in (f"{labels['findings']}: dropping M-1.", f"{line} Dropping M-1.",
+                         f"Dropping M-1.\n\n{line}", f"> {line}\n\nDropping M-1."):
+                with self.subTest(body=body):
+                    gh = self.inline_item()
+                    self.review(gh, 3, body=body)
+                    self.assertEqual(self.thread_item_backing(), (True, []))
+
+    def test_only_a_review_body_is_a_review_with_findings(self):
+        for lang in mod.LABELS:
+            for post in (self.issue_comment, self.thread_reply):
+                with self.subTest(lang=lang, post=post.__name__):
+                    gh = self.inline_item()
+                    post(gh, 3, body=self.findings_body(lang, False))
                     self.assertEqual(self.thread_item_backing(), (True, []))
 
     def test_a_later_comment_of_someone_else_does_not(self):
