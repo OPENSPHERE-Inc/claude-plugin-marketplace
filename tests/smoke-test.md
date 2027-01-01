@@ -59,6 +59,29 @@ marketplace and exercise the scenarios below.
   - The loop ends after the first round whose fixes edit only documentation text, with the end
     reason `converged`.
   - The final report gives the end reason as converged with only documentation text fixes.
+- `/creview:rounds`, without an output base path or `--worktree`, on a branch whose name holds
+  characters a shell acts on and whose only change is a small one with a bug in it.
+  Start with no directory whose name begins with `smoke__id_` under the main working tree's
+  `.claude/tmp/fix/`.
+  Create the branch with `git switch -c 'fix/smoke$(id)'`, in single quotes, and run the skill.
+  Then discard the changes the run left in the sources, create the branch `fix/smoke&(id)` from the
+  same commit, also in single quotes, and run the skill again.
+  Check that:
+  - The review documents and the final report of the first run are in
+    `.claude/tmp/fix/smoke__id_/`.
+  - Those of the second run are in `.claude/tmp/fix/smoke__id__1/`, and the files of the first run
+    are unchanged.
+  - Neither run stops on an error, and no path in the commands they execute holds `$(id)` or
+    `&(id)`.
+- `/creview:rounds`, without an output base path or `--worktree`, on a detached `HEAD`.
+  Start with no directory whose name begins with `detached` under the main working tree's
+  `.claude/tmp/`.
+  With `git switch --detach`, check out a commit that the base branch does not have and that adds a
+  small change with a bug in it.
+  Run the skill twice, discarding the changes the first run left in the sources before the second.
+  Check that:
+  - The review documents and the final report of the first run are in `.claude/tmp/detached/`.
+  - Those of the second run are in `.claude/tmp/detached_1/`.
 - `/cdev:coding`, in a runtime with background subagents and inter-agent messaging, on each of
   the following:
   - A task without AI-facing prompt files.
