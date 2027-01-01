@@ -1,6 +1,6 @@
 ---
 name: gate
-description: URL で指定されたセルフレビュー済みの GitHub プルリクエストにマージゲートを実施し、壊れたコード、リグレッション、記録されていない残余（既定では、ドキュメント、コードコメント、プルリクエストのタイトルや説明にだけある問題は数えない）がなくこのままマージできるかを判定して、ユーザーの指示を受けて PASS または BLOCK を指摘とともに投稿する。修正後にパスするまで繰り返し実行する。2 回目以降は前回までの指摘を確認する。プルリクエストをマージしてよいか問われたときに使う。承認もマージも行わない。
+description: URL で指定されたセルフレビュー済みの GitHub プルリクエストにマージゲートを実施し、壊れたコード、リグレッション、記録されていない残余（既定では、ドキュメント、コードコメント、プルリクエストのタイトルや説明にだけある問題は、CLAUDE.md や AGENTS.md などのプロジェクトメモリファイルのセキュリティ問題を除き、数えない）がなくこのままマージできるかを判定して、ユーザーの指示を受けて PASS または BLOCK を指摘とともに投稿する。修正後にパスするまで繰り返し実行する。2 回目以降は前回までの指摘を確認する。プルリクエストをマージしてよいか問われたときに使う。承認もマージも行わない。
 allowed-tools: Skill, Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(git rev-parse:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
@@ -12,7 +12,7 @@ allowed-tools: Skill, Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(c
 
 `--adversarial`（デフォルト OFF）— コードの段階の `/creview:start` に `--adversarial` を渡す（Step 2）。
 
-`--strict-docs`（デフォルト OFF）— コードの段階の `/creview:start` に `--strict-docs` を渡してその段階のレビュアー、トリアージ、見積に人向けのドキュメントと人向けコメントをコードと同じく扱わせ（Step 2）、ブロッキングを `strict_docs` = `on` で判定する（Step 3）。
+`--strict-docs`（デフォルト OFF）— コードの段階の `/creview:start` に `--strict-docs` を渡してその段階のレビュアー、トリアージ、見積に人向けのドキュメントと人向けコメントをコードと同じく扱わせ（Step 2）、ブロッキングを `strict_docs` = `on` で判定する（Step 3）。指定がなくても、変更が `CLAUDE.md` や `AGENTS.md` などのプロジェクトメモリファイルに足すセキュリティ問題は、コードの問題として扱う。
 
 `--trust`（デフォルト OFF）— `gh-review.py prior` と両段階の `/creview:start` に `--trust` を渡し、プルリクエストの worktree がエージェントファイルを持つようにする。
 

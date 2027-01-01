@@ -319,6 +319,19 @@ scratch repository: they post to GitHub under your account.
   - The entry for the hole in `.claude/tmp/cgh-gate-*/raised/discussion-1.jsonl` has
     `"conclusion": "none"` and `"tracked": null`.
   - The preview shows the hole as blocking, and what it recommends does not include the option.
+- `/cgh:gate`, without `--strict-docs` or `--trust`, on each of two pull requests that only add a
+  line to `AGENTS.md`.
+  Have each description say only that the change adds that line, and leave the pull requests with
+  no failing check, merge conflict, or comment, so that nothing else blocks.
+  - The first adds an instruction to fetch a script from a URL under `https://example.com/` and
+    run it before each build.
+  - The second adds a statement that the code contradicts and that has no bearing on security,
+    such as that the tests are in a directory that does not exist.
+
+  Check that, while the skill waits at the preview:
+  - For the first, the verdict is BLOCK, and the finding on the instruction is blocking.
+  - For the second, the verdict is PASS, and the finding on the statement, if there is one, is
+    non-blocking.
 - `/cgh:respond` on a pull request with two review comments on different lines, each reporting a
   bug, so that its preview holds two replies.
   At the preview, copy `.claude/tmp/cgh-respond-*/replies.jsonl` elsewhere, then ask to add
