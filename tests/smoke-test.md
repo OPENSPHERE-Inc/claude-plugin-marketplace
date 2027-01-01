@@ -379,11 +379,71 @@ scratch repository: they post to GitHub under your account.
   again and decline the fixes.
   Check that:
   - The bug the sentence reports is still one finding of its own, with the ID the comment shows.
+- `/cgh:respond`, run twice by the author of a pull request with no assignee, on three bugs that
+  another account reported, each with its file and line: one in an inline comment of a review, one
+  in the body of that review, and one in an issue comment.
+  At the first run's confirmation, exclude the bug of the issue comment from the fixes and give a
+  reason. Push the fixes when asked, and post the replies.
+  Check that:
+  - The pull request has one new review, with the state `COMMENTED` in
+    `gh api repos/{owner}/{repo}/pulls/{number}/reviews`, and no new issue comment.
+  - Its only comment is the reply in the thread of the inline comment.
+  - Its body holds the other two replies and nothing else. Each opens with a mention of the other
+    account and the finding's ID, such as `@{login} **Major M-2**:`.
+  - The reply on the excluded bug says `Not making this change.`, or `変更を見送ります。`, and gives
+    your reason.
+
+  Then run `/cgh:respond` again with no new comment or push. At the confirmation, leave every
+  decision as it is and go on to the replies.
+  Check that:
+  - The second run's review document has the same three bugs, each with the ID its reply shows, and
+    no finding that comes from the replies.
+  - The second run drafts no reply on the excluded bug: it ends without a preview, or its preview
+    has no reply on that bug.
+- `/cgh:respond` on a pull request with a bug reported in an inline comment and another in an issue
+  comment, merged before the replies go out.
+  Push the fixes when asked. While the skill waits at the preview, merge the pull request on
+  GitHub, then tell the skill to post.
+  The self-tests fake GitHub, so only this scenario shows whether GitHub accepts a review on a
+  merged pull request.
+  Check that the merged pull request has one new review, with one reply in the thread of the
+  inline comment and the other in its body, and that the skill reports its URL and no error.
 - `/cgh:resolve` on a pull request on which you posted by hand one Comment review with no inline
   comments, whose body reports two bugs, each with its file and line, both fixed and pushed since.
   At its preview, ask to keep back the reply on one of them, then post.
-  Check that the one comment on the pull request that answers them holds the result and the
-  quote of the other finding only.
+  Check that the pull request has one new review, that its body holds the result and the quote of
+  the other finding only, and that there is no new issue comment.
+- `/cgh:resolve`, run twice, on a pull request on which you posted by hand one Comment review with
+  no inline comments, whose body reports one bug with its file and line, fixed and pushed since.
+  Post the first run's reply, which has to give the finding as verified, and change nothing before
+  the second run.
+  Check that:
+  - The body of the first run's review opens with the result, such as `✅ **Major M-1**:`.
+  - The second run reports 1 as the count of `unchanged` and ends without a preview, and the pull
+    request has no new review or comment.
+  - The finding has the same ID in the second run's review document as in that body.
+- `/cgh:resolve` on a pull request on which `/cgh:review` posted two inline findings, both fixed
+  and pushed, so that its preview holds two replies and nothing outside threads. Post both.
+  The self-tests fake GitHub, so only this scenario shows whether GitHub accepts a Comment review
+  that has an empty body and holds only replies to threads.
+  Check that:
+  - `gh api repos/{owner}/{repo}/pulls/{number}/reviews` has one new review, with the state
+    `COMMENTED` and an empty `body`, and the skill reports its URL and no error.
+  - In `gh api repos/{owner}/{repo}/pulls/{number}/comments`, each of the two threads has one new
+    reply, and the `pull_request_review_id` of both is the `id` of that review.
+  - `gh api repos/{owner}/{repo}/issues/{number}/comments` has no new comment.
+- `/cgh:resolve` on a pull request on which `/cgh:review` posted two inline findings, both fixed
+  and pushed, with a pending review of yours in the way.
+  While the skill waits at the preview, add a comment on a line of the pull request on GitHub with
+  "Start a review", and do not submit the review. Tell the skill to post.
+  Check that:
+  - The skill says that nothing was posted and that a pending review of yours may be in the way,
+    and waits for your instruction.
+  - The threads of the two findings have no new reply, and your pending review is still there.
+
+  Then discard your pending review on GitHub and tell the skill to post again.
+  Check that:
+  - The pull request has one new review, and each of the two threads has one new reply.
 - `/cgh:resolve` on a pull request on which `/cgh:review` posted two inline findings, both fixed
   and pushed, so that its preview holds two replies.
   While it waits at the preview, use `git remote set-url` in another terminal to point every
@@ -395,5 +455,5 @@ scratch repository: they post to GitHub under your account.
   - The skill shows the error of `preview` and waits for your instruction, and
     `.claude/tmp/cgh-resolve-*/replies.jsonl` is still there.
   - After you point the remotes back and tell it to post, `preview` succeeds before `post` sends
-    anything, and the pull request then has the verification reply you did not keep back, once,
-    and none in the thread of the other finding.
+    anything, and the pull request then has one new review, whose only comment is the verification
+    reply you did not keep back. The thread of the other finding has no new reply.

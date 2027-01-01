@@ -58,4 +58,4 @@ Follow § Confirm and post with `{json_path}` = `{tmp_dir}/replies.jsonl`, passi
 
 ## Step 5 — Report
 
-Report `posted` and `urls` when Step 4 posted, `unmatched` from Step 3 when it ran (findings whose comment could not be identified), `unaddressed` (findings that still need action by hand), the warnings and unfixed findings Step 1 held from `creview:respond`, and, from `{document_path}`, the ID, location, authors, and reason of each `🚫 Won't Fix` finding. Then finish.
+Report, when Step 4 posted, what `post` printed: `review_url` and the counts in `replies` (replies to threads) and `body` (replies in the review body); when Step 3 ran, its `unmatched` (findings whose comment could not be identified) and `unaddressed` (findings that still need action by hand); the warnings and unfixed findings Step 1 held from `creview:respond`, and, from `{document_path}`, the ID, location, authors, and reason of each `🚫 Won't Fix` finding. When `recovered_from` is not null, add that error: the call failed but the review went out. Then finish.

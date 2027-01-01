@@ -58,4 +58,4 @@ allowed-tools: Skill, Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(c
 
 ## Step 5 — 報告
 
-Step 4 で投稿したときは `posted` と `urls`、Step 3 を実行したときはその `unmatched`（コメントを特定できなかった指摘）、`unaddressed`（まだ手作業での対応が必要な指摘）、Step 1 で `creview:respond` から保持した警告と未修正の指摘、`{document_path}` から各 `🚫 Won't Fix` の指摘の ID、場所、作者、理由を報告する。その後終了する。
+Step 4 で投稿したときは `post` が出力した `review_url` と、`replies`（スレッドへの返信）と `body`（レビュー本文に入れた返信）の件数、Step 3 を実行したときはその `unmatched`（コメントを特定できなかった指摘）と `unaddressed`（まだ手作業での対応が必要な指摘）、Step 1 で `creview:respond` から保持した警告と未修正の指摘、`{document_path}` から各 `🚫 Won't Fix` の指摘の ID、場所、作者、理由を報告する。`recovered_from` が null でなければ、その呼び出しは失敗したがレビューは投稿されたとしてそのエラーを添える。その後終了する。

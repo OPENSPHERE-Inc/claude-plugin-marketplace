@@ -66,7 +66,7 @@ Match each finding to every comment it came from, by location, author, and conte
 - `Status: 🟢 Fixed` — what was done, and the commit: the one whose `files` and `subject` fit the fix, or every commit that may hold it when you cannot tell. Write its `sha` cut to 10 characters, with no backticks, so GitHub links it. For `🚧 Alternative`, say that a `FIXME` was left and where.
 - `Triage: 🚫 Won't Fix` with a reason that starts with `[resolved]` — say that the problem is no longer in the code and how, with no commit, without the sentence below, and without copying `[resolved]`. No reply when the comment already has an answer to the same effect, as below.
 - `Estimate: 🔻 Downgrade` whose reason says something still has to be done, such as outside the repository — say what was done about it. With nothing done yet, write no reply and list it in `unaddressed`, a field of the metadata line.
-- Any other `Triage: 🚫 Won't Fix` or `Estimate: 🔻 Downgrade` — open with `Not making this change.` (`変更を見送ります。` in Japanese, the same sentence in another language), then why, from its reason, with no commit. No reply when the comment already has an answer to the same effect, by anyone, with nothing after it reopening the matter: in its thread, or for the comment of a `review` or `issue_comment` line, in a later issue comment on it.
+- Any other `Triage: 🚫 Won't Fix` or `Estimate: 🔻 Downgrade` — open with `Not making this change.` (`変更を見送ります。` in Japanese, the same sentence in another language), then why, from its reason, with no commit. No reply when the comment already has an answer to the same effect, by anyone, with nothing after it reopening the matter: in its thread, or for the comment of a `review` or `issue_comment` line, in a later issue comment or review body that answers it.
 - Anything else — no reply, and no entry in `unaddressed`.
 
 Rules:
@@ -74,7 +74,7 @@ Rules:
 - One reply per target. Findings from one thread or one comment go in one reply. A finding from several targets gets a reply on each, with the same `finding_ids`.
 - `kind` and `target_id`: `thread` with the `id` of any `review_comment` line of the thread (the reply joins the thread that comment is in), `review` with the `id` of a `review` line, or `issue_comment` with the `id` of an `issue_comment` line.
 - `body`: in `{doc_lang}`, for the user's preview, briefly, for the person who wrote the comment. `post_body`: `body` in `comment_lang`, left out when `body` is already in it with no `@` outside code.
-- Do not write finding IDs: the script adds the heading and the mention a reply needs. A reply to the comment of a `review` or `issue_comment` line goes out in the conversation outside threads, so say in a few words which problem it answers.
+- Do not write finding IDs: the script adds the heading and the mention a reply needs. A reply to the comment of a `review` or `issue_comment` line goes out in one review body with the other such replies, so say in a few words which problem it answers.
 - A finding none of whose comments you can identify gets no reply: list it in `unmatched`.
 
 Write `{tmp_dir}/replies.jsonl` as its metadata line, with `comment_lang`, `unmatched`, and `unaddressed` and no `kind`, followed by one `reply` line per reply:
