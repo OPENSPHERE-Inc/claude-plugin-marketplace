@@ -242,7 +242,6 @@ class FakeGitHub:
         self.view = view(**view_args)
         self.calls = []
         self.mutations = []
-        self.posts = []
         self.reviews = []
         self.review_comments = []
         self.issue_comments = []
@@ -251,7 +250,6 @@ class FakeGitHub:
         self.thread_error = mod.Rejected("thread refused")
         self.reply_error = None
         self.reply_lands = False
-        self.post_failures = []
         self.read_back = {}
         self.comment_count = 0
         self.submitted = {}
@@ -286,35 +284,10 @@ class FakeGitHub:
             return self.ssh_config
         if cmd[:3] == ["gh", "api", "graphql"]:
             return self.graphql(json.loads(input))
-        method = "GET"
-        if "-X" in cmd:
-            method = cmd[cmd.index("-X") + 1]
+        if "-X" in cmd or input is not None:
+            raise AssertionError(f"unexpected REST write {cmd}")
         path = next(a for a in cmd[2:] if a.startswith("repos/"))
-        if method == "POST":
-            return self.post(path, json.loads(input))
         return json.dumps(self.rest(path))
-
-    def post(self, path, body):
-        """Fails as post_failures says: "refused" changes nothing, "lost" applies the comment."""
-        failure = self.post_failures.pop(0) if self.post_failures else None
-        replied = re.search(r"/comments/([0-9]+)/replies$", path)
-        if failure != "refused":
-            self.posts.append((path, body))
-        if failure == "lost":
-            target = self.issue_comments if "/issues/" in path else self.review_comments
-            target.append({"id": 900 + len(self.posts), "user": {"login": "me"},
-                           "in_reply_to_id": int(replied.group(1)) if replied else None,
-                           "body": body["body"], "html_url": f"https://github.com/{path}#landed"})
-        if failure:
-            raise mod.Error(f"post {failure}")
-        cid = 1000 + len(self.posts)
-        kind = "issues" if "/issues/" in path else "pulls"
-        url = f"https://github.com/{path}#new"
-        self.objects[f"repos/acme/app/{kind}/comments/{cid}"] = {
-            "id": cid, "user": {"login": self.view["data"]["viewer"]["login"]},
-            "body": body["body"], "html_url": url,
-            "in_reply_to_id": int(replied.group(1)) if replied else None, **self.read_back}
-        return json.dumps({"id": cid, "html_url": url})
 
     def git_answer(self, cmd):
         key = cmd[3] if cmd[1] == "-c" else cmd[1]
@@ -349,6 +322,8 @@ class FakeGitHub:
                             ("/issues/7/comments", self.issue_comments)):
             if tail in path:
                 return items[(page - 1) * size:page * size]
+        if re.search(r"/pulls/comments/[0-9]+$", path):
+            raise mod.Error("gh: Not Found (HTTP 404)")
         raise mod.Error(f"unexpected path {path}")
 
     def graphql(self, body):
@@ -921,7 +896,7 @@ class PreviewedContent(Base):
         before = read_text(path)
         with self.assertRaisesRegex(mod.Error, "last preview showed: preview it again"):
             mod.cmd_post(URL, path, None)
-        self.assertEqual((gh.mutations, gh.posts, read_text(path)), ([], [], before))
+        self.assertEqual((gh.mutations, read_text(path)), ([], before))
 
     def test_a_file_never_previewed_or_edited_since_its_preview_is_refused(self):
         for name, gh, path, edit in self.files():
@@ -934,7 +909,7 @@ class PreviewedContent(Base):
                 self.assert_not_previewed(gh, path)
                 self.preview(path)
                 mod.cmd_post(URL, path, None)
-                self.assertTrue(gh.mutations or gh.posts)
+                self.assertTrue(gh.mutations)
 
     def test_an_edit_whose_preview_failed_is_refused(self):
         for name, gh, path, edit in self.files():
@@ -957,18 +932,16 @@ class PreviewedContent(Base):
         gh.view = view(mergeable="CONFLICTING")
         self.assert_not_previewed(gh, path)
 
-    def test_a_draft_whose_post_has_started_is_not_previewed(self):
-        for kind in ("gate", "review"):
-            with self.subTest(kind):
-                gh = self.fake()
-                _, draft = self.draft(kind)
-                path = self.save({**draft, "review_id": "R_1"})
+    def test_a_file_whose_post_has_started_is_not_previewed(self):
+        for name, gh, path, _ in self.files():
+            with self.subTest(name):
+                self.save({**load(path), "review_id": "R_1"}, os.path.basename(path))
                 before = read_text(path)
                 with self.assertRaisesRegex(mod.Error, f"already started: check {URL} and run the "
                                                        "skill again from the start"):
                     mod.cmd_preview(URL, path)
                 self.assertEqual((gh.mutations, read_text(path)), ([], before))
-                self.assertEqual(glob.glob(os.path.join(self.dir, "draft-*.md")), [])
+                self.assertEqual(glob.glob(os.path.join(self.dir, "*-*.md")), [])
 
 
 def prior_doc_text(entries):
@@ -1962,7 +1935,7 @@ class ResolveReplies(Base):
         self.assertEqual(by_target[1]["verified"], ["M-1"])
         self.assertEqual(by_target[3]["verified"], [])
 
-    def test_review_body_findings_share_one_issue_comment(self):
+    def test_review_body_findings_share_one_reply_outside_threads(self):
         self.fake()
         self.setup_doc()
         _, replies = self.replies()
@@ -1987,45 +1960,149 @@ class ResolveReplies(Base):
         gh = self.fake()
         self.setup_doc()
         self.replies()
-        gh.objects = {f"repos/acme/app/pulls/comments/{i}": {
-            "id": i, "in_reply_to_id": None,
-            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
-            "user": {"login": "me"}} for i in (1, 2, 3)}
-        self.preview_and_post(self.worded_replies())
-        first = next(b for p, b in gh.posts if p.endswith("/comments/1/replies"))
-        self.assertIn("**Major M-1**", first["body"])
-        self.assertNotIn("<!--", first["body"])
-        issue = next(b for p, b in gh.posts if p.endswith("/issues/7/comments"))
-        self.assertIn("**Major M-5**", issue["body"])
-        self.assertNotIn("<!--", issue["body"])
+        gh.threads = [(False, 1), (False, 2), (False, 3)]
+        result = self.preview_and_post(self.worded_replies())
+        self.assertEqual((result["replies"], result["body"]), (3, 1))
+        self.assertIn("**Major M-1**", gh.replies()["T_1"])
+        self.assertTrue(gh.submitted["body"].startswith("✅ **Major M-5**: "))
+        for body in (gh.replies()["T_1"], gh.submitted["body"]):
+            self.assertNotIn("<!--", body)
 
 
 class Replies(Base):
+    PULL = "https://api.github.com/repos/acme/app/pulls/7"
+
     def replies_file(self, entries):
         return self.save({"comment_lang": "en", "replies": entries}, "replies.jsonl")
 
-    def test_reply_targets_the_thread_root(self):
+    @staticmethod
+    def thread(target_id, body="a", **fields):
+        return {"kind": "thread", "target_id": target_id, "finding_ids": [], "body": body, **fields}
+
+    @staticmethod
+    def issue(body="a", **fields):
+        return {"kind": "issue", "target_id": None, "finding_ids": [], "body": body, **fields}
+
+    def three_replies(self, **attributes):
+        """Two replies in threads and one outside, previewed, on a GitHub with the attributes."""
         gh = self.fake()
-        gh.objects = {"repos/acme/app/pulls/comments/11": {
-            "id": 11, "in_reply_to_id": 10,
-            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
-            "user": {"login": "rev"}}}
-        path = self.replies_file([{"kind": "thread", "target_id": 11, "finding_ids": ["M-1"],
-                                   "body": "fixed in abc1234"}])
-        self.preview_and_post(path)
-        self.assertEqual(gh.posts[0][0], "repos/acme/app/pulls/7/comments/10/replies")
+        gh.threads = [(False, 1), (False, 2)]
+        for name, value in attributes.items():
+            setattr(gh, name, value)
+        path = self.replies_file([self.thread(1, "one"), self.issue("out"), self.thread(2, "two")])
+        self.preview(path)
+        return gh, path
+
+    def assert_refused_before_posting(self, gh, path, error):
+        self.preview(path)
+        before = read_text(path)
+        with self.assertRaisesRegex(mod.Error, error):
+            mod.cmd_post(URL, path, None)
+        self.assertEqual((gh.mutations, read_text(path)), ([], before))
+
+    def assert_all_sent_once(self, gh):
+        """Whether the last review created holds every reply of three_replies and is the only one
+        submitted.
+        """
+        names = [re.search(r"(\w+)\(input: \$input\)", q).group(1) for q, _ in gh.mutations]
+        last = len(names) - names[::-1].index("addPullRequestReview")
+        self.assertEqual(names[last:], ["addPullRequestReviewThreadReply"] * 2
+                         + ["submitPullRequestReview"])
+        self.assertEqual([v["input"]["body"] for _, v in gh.mutations[last:]],
+                         ["one", "two", "out"])
+        self.assertEqual(gh.review_state, "COMMENTED")
+
+    def test_all_replies_go_out_as_one_comment_review(self):
+        gh = self.fake()
+        issue_url = "https://api.github.com/repos/acme/app/issues/7"
+        gh.objects = {
+            "repos/acme/app/pulls/7/reviews/4": {"id": 4, "user": {"login": "pal"}},
+            "repos/acme/app/issues/comments/5": {"id": 5, "user": {"login": "rev"},
+                                                 "issue_url": issue_url},
+            "repos/acme/app/issues/comments/6": {"id": 6, "user": {"login": "me"},
+                                                 "issue_url": issue_url}}
+        gh.threads = [(False, 10, 11), (True, 20)]
+        path = self.replies_file([
+            {"kind": "review", "target_id": 4, "finding_ids": ["M-1"], "body": "r"},
+            self.thread(11, "first"),
+            self.issue("left out", selected=False),
+            {"kind": "issue_comment", "target_id": 5, "finding_ids": ["M-2"], "body": "c"},
+            self.thread(20, "second"),
+            {"kind": "issue_comment", "target_id": 6, "finding_ids": ["M-3"], "body": "mine"},
+            self.issue("last")])
+        result = self.preview_and_post(path)
+        self.assertEqual(gh.named("addPullRequestReview"), [{"pullRequestId": "PR_1"}])
+        self.assertEqual(gh.named("addPullRequestReviewThreadReply"), [
+            {"pullRequestReviewId": "R_1", "pullRequestReviewThreadId": "T_10", "body": "first"},
+            {"pullRequestReviewId": "R_1", "pullRequestReviewThreadId": "T_20", "body": "second"}])
+        self.assertEqual(gh.named("submitPullRequestReview"), [
+            {"pullRequestReviewId": "R_1", "event": "COMMENT",
+             "body": "@pal **Major M-1**: r\n\n@rev **Major M-2**: c\n\n"
+                     "**Major M-3**: mine\n\nlast"}])
+        self.assertEqual(len(gh.mutations), 4)
+        self.assertEqual(result, {"review_url": f"{URL}#pullrequestreview-1", "replies": 2,
+                                  "body": 4, "recovered_from": None, "confirmed": True})
+        self.assertEqual(load(path)["review_id"], "R_1")
+
+    def test_replies_in_threads_alone_go_out_under_an_empty_body(self):
+        gh = self.fake()
+        gh.threads = [(False, 1)]
+        result = self.preview_and_post(self.replies_file([self.thread(1)]))
+        self.assertEqual(gh.submitted["body"], "")
+        self.assertEqual((result["replies"], result["body"], result["confirmed"]), (1, 0, True))
+
+    def test_a_reply_goes_to_the_thread_that_holds_its_comment(self):
+        for target in (10, 11):
+            with self.subTest(target=target):
+                gh = self.fake()
+                gh.threads = [(False, 1), (False, 2), (False, 10, 11)]
+                self.preview_and_post(self.replies_file([self.thread(target)]))
+                self.assertEqual(gh.replies(), {"T_10": "a"})
+                self.assertNotIn("/pulls/comments/", " ".join(map(str, gh.calls)))
+
+    def test_a_reply_goes_to_a_thread_whose_listed_comments_lack_its_own(self):
+        gh = self.fake()
+        gh.threads = [(False, *range(10, 130))]
+        gh.objects = {"repos/acme/app/pulls/comments/125": {
+            "id": 125, "in_reply_to_id": 10, "pull_request_url": self.PULL}}
+        self.preview_and_post(self.replies_file([self.thread(125)]))
+        self.assertEqual(gh.replies(), {"T_10": "a"})
+
+    def test_replies_outside_threads_alone_do_not_list_the_threads(self):
+        gh = self.fake()
+        with mock.patch.object(mod, "review_threads", side_effect=AssertionError("listed")):
+            self.preview_and_post(self.replies_file([self.issue()]))
+        self.assertEqual(gh.submitted["body"], "a")
 
     def test_comment_of_another_pr_is_refused(self):
         gh = self.fake()
+        gh.threads = [(False, 1)]
         gh.objects = {"repos/acme/app/pulls/comments/11": {
             "id": 11, "in_reply_to_id": None,
-            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/8",
-            "user": {"login": "rev"}}}
-        path = self.replies_file([{"kind": "thread", "target_id": 11, "finding_ids": [],
-                                   "body": "x"}])
-        with self.assertRaises(mod.Error):
-            self.preview_and_post(path)
-        self.assertEqual(gh.posts, [])
+            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/8"}}
+        path = self.replies_file([self.thread(1), self.thread(11)])
+        self.assert_refused_before_posting(gh, path, "comment 11 is not on PR #7")
+
+    def test_every_reply_with_no_thread_is_named_before_anything_is_created(self):
+        gh = self.fake()
+        gh.threads = [(False, 1)]
+        gh.objects = {"repos/acme/app/pulls/comments/12": {
+            "id": 12, "in_reply_to_id": None, "pull_request_url": self.PULL}}
+        path = self.replies_file([self.thread(1), self.issue(), self.thread(11), self.thread(12)])
+        self.assert_refused_before_posting(
+            gh, path, r"reply 2 \(thread 11\), reply 3 \(thread 12\).*leave.* out or run the "
+                      "skill again")
+
+    def test_another_failure_to_read_a_comment_is_not_a_missing_thread(self):
+        gh = self.fake()
+        real = gh.rest
+
+        def rest(path):
+            if "/pulls/comments/" in path:
+                raise mod.Error("gh: Server Error (HTTP 500)")
+            return real(path)
+        gh.rest = rest
+        self.assert_refused_before_posting(gh, self.replies_file([self.thread(11)]), "HTTP 500")
 
     def test_urls_compare_ignoring_case(self):
         pr = mod.parse_pr_url("https://github.com/ACME/App/pull/7")
@@ -2043,8 +2120,7 @@ class Replies(Base):
         path = self.replies_file([{"kind": "review", "target_id": 4, "finding_ids": ["M-1"],
                                    "body": "fixed, thanks @other"}])
         self.preview_and_post(path)
-        self.assertEqual(gh.posts[0][0], "repos/acme/app/issues/7/comments")
-        body = gh.posts[0][1]["body"]
+        body = gh.submitted["body"]
         self.assertTrue(body.startswith("@pal "))
         self.assertIn("thanks @other", body)
 
@@ -2064,8 +2140,8 @@ class Replies(Base):
                 {"kind": "issue_comment", "target_id": 5, "finding_ids": ["M-2"], "body": "fixed"},
             ])
             self.preview_and_post(path)
-            bodies = [post[1]["body"] for post in gh.posts]
-            self.assertEqual(bodies, ["**Major M-1**: fixed", "**Major M-2**: fixed"])
+            self.assertEqual(gh.submitted["body"],
+                             "**Major M-1**: fixed\n\n**Major M-2**: fixed")
 
     def test_issue_comment_reply_checks_its_pull_request(self):
         gh = self.fake()
@@ -2076,130 +2152,97 @@ class Replies(Base):
                                    "body": "x"}])
         with self.assertRaises(mod.Error):
             self.preview_and_post(path)
+        self.assertEqual(gh.mutations, [])
 
-    def test_deselected_and_posted_entries_are_skipped_on_a_rerun(self):
-        gh = self.fake()
-        gh.objects = {"repos/acme/app/pulls/comments/1": {
-            "id": 1, "in_reply_to_id": None,
-            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
-            "user": {"login": "rev"}}}
-        path = self.replies_file([
-            {"kind": "thread", "target_id": 1, "finding_ids": [], "body": "a"},
-            {"kind": "thread", "target_id": 2, "finding_ids": [], "body": "b", "selected": False},
-        ])
-        self.assertEqual(self.preview_and_post(path)["posted"], 1)
-        self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 0)
-        self.assertEqual(len(gh.posts), 1)
+    def test_a_failed_reply_leaves_nothing_posted_and_a_rerun_sends_all_of_it(self):
+        for error, lands in ((mod.Rejected("reply refused"), False),
+                             (mod.Error("reply refused"), True)):
+            with self.subTest(lands=lands):
+                gh, path = self.three_replies()
+                real, added = mod.add_reply, []
 
-    def test_a_rerun_after_a_failure_sends_only_the_rest(self):
-        gh = self.fake()
-        comment = {"in_reply_to_id": None, "user": {"login": "rev"},
-                   "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7"}
-        gh.objects = {"repos/acme/app/pulls/comments/1": {"id": 1, **comment}}
-        path = self.replies_file([
-            {"kind": "thread", "target_id": 1, "finding_ids": [], "body": "a"},
-            {"kind": "thread", "target_id": 2, "finding_ids": [], "body": "b"},
-        ])
-        with self.assertRaises(mod.Error):
-            self.preview_and_post(path)
-        saved = load(path)["replies"]
-        self.assertEqual([e["posted"] for e in saved], [True, False])
-        self.assertEqual(len(gh.posts), 1)
-        gh.objects["repos/acme/app/pulls/comments/2"] = {"id": 2, **comment}
-        self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 1)
-        self.assertEqual(len(gh.posts), 2)
+                def add_reply(*args):
+                    added.append(args)
+                    gh.reply_error = error if len(added) == 2 else None
+                    gh.reply_lands = lands
+                    real(*args)
 
-    def lost_or_refused(self, failure, entry):
-        """Posts one reply that fails as `failure`, then runs it again."""
-        gh = self.fake()
-        gh.objects = {"repos/acme/app/pulls/comments/1": {
-            "id": 1, "in_reply_to_id": None,
-            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
-            "user": {"login": "rev"}}}
-        gh.post_failures = [failure]
-        path = self.replies_file([entry])
-        with self.assertRaisesRegex(mod.Error, f"post {failure}"):
-            self.preview_and_post(path)
-        saved = load(path)["replies"][0]
-        self.assertEqual((saved["attempted"], saved["posted"]), (True, False))
-        return gh, path
+                with mock.patch.object(mod, "add_reply", add_reply):
+                    with self.assertRaisesRegex(mod.Error, "reply refused; nothing was posted"):
+                        mod.cmd_post(URL, path, None)
+                self.assertEqual(len(added), 2)
+                self.assertEqual(gh.named("deletePullRequestReview"),
+                                 [{"pullRequestReviewId": "R_1"}])
+                self.assertEqual(gh.named("submitPullRequestReview"), [])
+                self.assertNotIn("review_id", load(path))
+                gh.reply_error = None
+                result = mod.cmd_post(URL, path, None)
+                self.assertEqual((result["replies"], result["body"], result["confirmed"]),
+                                 (2, 1, True))
+                self.assert_all_sent_once(gh)
 
-    def test_a_rerun_does_not_send_again_a_reply_that_landed(self):
-        for entry in ({"kind": "thread", "target_id": 1, "finding_ids": [], "body": "a"},
-                      {"kind": "issue", "target_id": None, "finding_ids": [], "body": "a"}):
-            gh, path = self.lost_or_refused("lost", entry)
-            result = mod.cmd_post(URL, path, None)
-            self.assertEqual(result["posted"], 1)
-            self.assertIn("#landed", result["urls"][0])
-            self.assertEqual(len(gh.posts), 1)
-            self.assertTrue(load(path)["replies"][0]["posted"])
-            self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 0)
+    def test_replies_whose_submit_went_through_count_as_posted(self):
+        gh, path = self.three_replies(fail_submit=True, submit_applies=True)
+        result = mod.cmd_post(URL, path, None)
+        self.assertEqual(result, {
+            "review_url": f"{URL}#pullrequestreview-1", "replies": 2, "body": 1,
+            "recovered_from": "submit refused", "confirmed": False})
+        sent = list(gh.mutations)
+        gh.view = view(state="MERGED")
+        with self.assertRaisesRegex(mod.Error, "already posted.*pullrequestreview-1"):
+            mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.mutations, sent)
 
-    def test_a_rerun_sends_a_reply_that_did_not_land(self):
-        for entry in ({"kind": "thread", "target_id": 1, "finding_ids": [], "body": "a"},
-                      {"kind": "issue", "target_id": None, "finding_ids": [], "body": "a"}):
-            gh, path = self.lost_or_refused("refused", entry)
-            self.assertEqual(gh.posts, [])
-            self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 1)
-            self.assertEqual(len(gh.posts), 1)
+    def test_a_rerun_clears_the_pending_review_of_a_stopped_run(self):
+        gh, path = self.three_replies()
+        self.save({**load(path), "review_id": "R_1"}, "replies.jsonl")
+        self.assertTrue(mod.cmd_post(URL, path, None)["confirmed"])
+        self.assertEqual(gh.named("deletePullRequestReview"), [{"pullRequestReviewId": "R_1"}])
+        self.assertEqual(len(gh.named("addPullRequestReview")), 1)
+        self.assert_all_sent_once(gh)
 
-    def test_a_comment_of_another_author_with_the_same_body_is_not_the_reply(self):
-        gh, path = self.lost_or_refused(
-            "refused", {"kind": "issue", "target_id": None, "finding_ids": [], "body": "a"})
-        gh.issue_comments.append({"id": 3, "user": {"login": "rev"}, "body": "a"})
-        self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 1)
-        self.assertEqual(len(gh.posts), 1)
+    def test_an_unknown_outcome_refuses_a_preview_and_a_second_post(self):
+        gh, path = self.three_replies(fail_submit=True, fail_state=True)
+        with self.assertRaisesRegex(mod.Error, "submit refused.*unknown.*check"):
+            mod.cmd_post(URL, path, None)
+        self.assertEqual(load(path)["review_id"], "R_1")
+        sent, before = list(gh.mutations), read_text(path)
+        with self.assertRaisesRegex(mod.Error, "already started"):
+            mod.cmd_preview(URL, path)
+        with self.assertRaisesRegex(mod.Error, "unknown"):
+            mod.cmd_post(URL, path, None)
+        self.assertEqual((gh.mutations, read_text(path)), (sent, before))
 
-    def test_a_comment_with_the_same_body_in_another_thread_is_not_the_reply(self):
-        entry = {"kind": "thread", "target_id": 1, "finding_ids": [], "body": "a"}
-        gh, path = self.lost_or_refused("refused", entry)
-        gh.review_comments.append({"id": 3, "user": {"login": "me"}, "in_reply_to_id": 2,
-                                   "body": "a"})
-        self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 1)
-        self.assertEqual(len(gh.posts), 1)
-
-    def test_a_comment_with_the_same_body_in_its_thread_is_the_reply(self):
-        entry = {"kind": "thread", "target_id": 1, "finding_ids": [], "body": "a"}
-        gh, path = self.lost_or_refused("refused", entry)
-        gh.review_comments.append({"id": 3, "user": {"login": "me"}, "in_reply_to_id": 1,
-                                   "body": "a", "html_url": "https://github.com/found"})
-        self.assertEqual(mod.cmd_post(URL, path, None)["urls"], ["https://github.com/found"])
-        self.assertEqual(gh.posts, [])
-
-    def test_a_rerun_finds_a_landed_reply_by_the_body_with_its_heading(self):
-        entry = {"kind": "thread", "target_id": 1, "finding_ids": ["M-1"], "body": "a"}
-        gh, path = self.lost_or_refused("lost", entry)
-        self.assertEqual(gh.review_comments[-1]["body"], "**Major M-1**: a")
-        self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 1)
-        self.assertEqual(len(gh.posts), 1)
-
-    def test_a_rerun_finds_a_landed_reply_whose_line_endings_differ(self):
-        entry = {"kind": "thread", "target_id": 1, "finding_ids": [], "body": "a\nb"}
-        gh, path = self.lost_or_refused("lost", entry)
-        gh.review_comments[-1]["body"] = "a\r\nb"
-        self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 1)
-        self.assertEqual(len(gh.posts), 1)
+    def test_a_pending_review_in_the_way_stops_the_replies(self):
+        gh, path = self.three_replies(fail_add=mod.Error("add refused"))
+        with self.assertRaisesRegex(mod.Error, "add refused; nothing was posted; a pending review "
+                                               "of yours may be in the way"):
+            mod.cmd_post(URL, path, None)
+        self.assertNotIn("review_id", load(path))
+        self.assertEqual(len(gh.mutations), 1)
 
     def test_replies_with_no_wording_are_refused(self):
         gh = self.fake()
-        entry = {"kind": "issue", "target_id": None, "finding_ids": [], "body": "a"}
-        path = self.save({"replies": [entry]}, "replies.jsonl")
-        with self.assertRaisesRegex(mod.Error, "wording"):
-            mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.posts, [])
-        path = self.save({"replies": [{**entry, "selected": False}]}, "replies.jsonl")
-        self.assertEqual(self.preview_and_post(path)["posted"], 0)
+        path = self.save({"replies": [self.issue()]}, "replies.jsonl")
+        self.assert_refused_before_posting(gh, path, "wording")
 
-    def test_a_reply_past_the_limit_is_not_attempted(self):
+    def test_a_file_with_no_reply_selected_is_refused(self):
+        for entries in ([], [self.issue(selected=False)]):
+            with self.subTest(entries=entries):
+                gh = self.fake()
+                self.assert_refused_before_posting(gh, self.replies_file(entries),
+                                                   "no reply is selected")
+
+    def test_a_reply_or_a_body_past_the_limit_is_refused_before_anything_is_created(self):
         self.addCleanup(setattr, mod, "BODY_LIMIT", mod.BODY_LIMIT)
         mod.BODY_LIMIT = 10
-        gh = self.fake()
-        path = self.replies_file([{"kind": "issue", "target_id": None, "finding_ids": [],
-                                   "body": "a" * 20}])
-        with self.assertRaisesRegex(mod.Error, "limit"):
-            self.preview_and_post(path)
-        self.assertEqual(gh.posts, [])
-        self.assertNotIn("attempted", load(path)["replies"][0])
+        for entries, error in (
+                ([self.issue(), self.thread(1, "a" * 11)], r"reply 1 \(thread 1\) is 11 .*limit"),
+                ([self.issue("a" * 5), self.issue("b" * 4)], "the review body is 11 .*limit")):
+            with self.subTest(error=error):
+                gh = self.fake()
+                gh.threads = [(False, 1)]
+                self.assert_refused_before_posting(gh, self.replies_file(entries), error)
 
     def test_malformed_entry_is_refused(self):
         self.fake()
@@ -2260,8 +2303,7 @@ class Replies(Base):
     def test_preview_names_no_mention_for_a_reply_that_does_not_go_out(self):
         self.fake()
         reply = {"finding_ids": ["M-1"], "body": "b"}
-        path = self.replies_file([{"kind": "review", "target_id": 4, "selected": False, **reply},
-                                  {"kind": "review", "target_id": 5, "posted": True, **reply}])
+        path = self.replies_file([{"kind": "review", "target_id": 4, "selected": False, **reply}])
         self.assertNotIn("Mentions:", self.preview(path)[1])
 
     def test_commits_path_refuses_what_a_reply_cannot_send(self):
@@ -2274,7 +2316,7 @@ class Replies(Base):
         for path in (os.path.join(self.dir, "draft.jsonl"), replies):
             with self.assertRaisesRegex(mod.Error, "--commits"):
                 mod.cmd_post(URL, path, commits)
-        self.assertEqual((gh.posts, gh.mutations), ([], []))
+        self.assertEqual(gh.mutations, [])
 
     def test_unpushed_commits_stop_the_replies(self):
         gh = self.fake()
@@ -2287,7 +2329,7 @@ class Replies(Base):
         self.assertFalse(mod.cmd_pushed(URL, commits)["pushed"])
         with self.assertRaisesRegex(mod.Error, "push"):
             mod.cmd_post(URL, path, commits)
-        self.assertEqual(gh.posts, [])
+        self.assertEqual(gh.mutations, [])
 
     def test_other_compare_failures_are_not_a_missing_push(self):
         gh = self.fake()
@@ -2301,20 +2343,19 @@ class Replies(Base):
             mod.cmd_pushed(URL, commits)
         with self.assertRaisesRegex(mod.Error, "HTTP 500"):
             mod.cmd_post(URL, path, commits)
-        self.assertEqual(gh.posts, [])
+        self.assertEqual(gh.mutations, [])
 
     def test_a_merged_pull_request_still_takes_replies_but_no_review(self):
         gh = self.fake(state="MERGED")
-        gh.objects = {"repos/acme/app/pulls/comments/1": {
-            "id": 1, "in_reply_to_id": None,
-            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
-            "user": {"login": "rev"}}}
+        gh.threads = [(False, 1)]
         commits = self.save({"commits": [{"sha": HEAD, "subject": "s", "files": []}]},
                             "fix-commits.jsonl")
         self.assertTrue(mod.cmd_pushed(URL, commits)["pushed"])
         path = self.replies_file([{"kind": "thread", "target_id": 1, "finding_ids": [],
                                    "body": "a"}])
-        self.assertEqual(self.preview_and_post(path, commits)["posted"], 1)
+        self.assertTrue(self.preview_and_post(path, commits)["confirmed"])
+        self.assertEqual(gh.replies(), {"T_1": "a"})
+        sent = list(gh.mutations)
         with self.assertRaisesRegex(mod.Error, "not open"):
             self.draft()
         gh.view = view()
@@ -2322,7 +2363,7 @@ class Replies(Base):
         gh.view = view(state="MERGED")
         with self.assertRaisesRegex(mod.Error, "not open"):
             mod.cmd_post(URL, os.path.join(self.dir, "draft.jsonl"), None)
-        self.assertEqual(gh.mutations, [])
+        self.assertEqual(gh.mutations, sent)
 
     def test_pushed_when_the_head_contains_the_tip(self):
         gh = self.fake()
@@ -2338,11 +2379,6 @@ class Replies(Base):
         self.fake()
         commits = self.save({"commits": []}, "fix-commits.jsonl")
         self.assertTrue(mod.cmd_pushed(URL, commits)["pushed"])
-
-
-THREAD_11 = {"id": 11, "in_reply_to_id": 10,
-             "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
-             "user": {"login": "rev"}}
 
 
 class FindingIds(Base):
@@ -2582,9 +2618,9 @@ class FindingIds(Base):
 
 class ReplyHeadings(Base):
     def posted(self, gh, entry):
-        gh.objects.setdefault("repos/acme/app/pulls/comments/11", THREAD_11)
+        gh.threads = [(False, 10, 11)]
         self.preview_and_post(self.reply_file(entry))
-        return gh.posts[-1][1]["body"]
+        return gh.replies()["T_10"] if entry["kind"] == "thread" else gh.submitted["body"]
 
     def test_a_reply_shows_each_id_it_does_not_already_show(self):
         reply = {"kind": "thread", "target_id": 11}
@@ -2681,8 +2717,8 @@ class NoTags(Base):
     def test_a_reply_sends_no_html_comment(self):
         gh = self.fake()
         issue_url = "https://api.github.com/repos/acme/app/issues/7"
-        gh.objects = {"repos/acme/app/pulls/comments/11": THREAD_11,
-                      "repos/acme/app/pulls/7/reviews/4": {"id": 4, "user": {"login": "rev"}},
+        gh.threads = [(False, 10, 11)]
+        gh.objects = {"repos/acme/app/pulls/7/reviews/4": {"id": 4, "user": {"login": "rev"}},
                       "repos/acme/app/issues/comments/5": {"id": 5, "user": {"login": "rev"},
                                                            "issue_url": issue_url}}
         reply = {"finding_ids": ["M-1"], "verified": ["M-1"]}
@@ -2692,82 +2728,45 @@ class NoTags(Base):
             {"kind": "issue_comment", "target_id": 5, "body": "c", **reply},
             {"kind": "issue", "target_id": None, "body": "d"})
         self.preview_and_post(path)
-        self.assertEqual(len(gh.posts), 4)
-        self.assert_no_comment(*(body["body"] for _, body in gh.posts))
+        self.assertEqual(gh.submitted["body"],
+                         "@rev **Major M-1**: b\n\n@rev **Major M-1**: c\n\nd")
+        self.assert_no_comment(gh.replies()["T_10"], gh.submitted["body"])
 
 
 class PostConfirmation(Base):
-    def post_one(self, gh):
-        gh.objects = {"repos/acme/app/pulls/comments/11": THREAD_11}
-        path = self.reply_file({"kind": "thread", "target_id": 11, "finding_ids": [],
-                                "body": "fixed"})
-        return path, self.preview_and_post(path)
+    def post_replies(self, gh, outside="fixed"):
+        gh.threads = [(False, 10, 11)]
+        path = self.reply_file({"kind": "thread", "target_id": 11, "body": "in the thread"},
+                               {"kind": "issue", "target_id": None, "body": outside})
+        self.preview(path)
+        return path, lambda: mod.cmd_post(URL, path, None)
 
-    def test_a_reply_is_read_back(self):
+    def test_replies_that_read_back_otherwise_are_reported_and_not_sent_again(self):
+        for read_back, problem in (({"state": "PENDING"}, "state PENDING for COMMENT"),
+                                   ({"body": "something else"}, "another body"),
+                                   ({"comments": {"totalCount": 0}}, "0 comments of 1")):
+            with self.subTest(problem=problem):
+                gh = self.fake()
+                gh.read_back = read_back
+                path, post = self.post_replies(gh)
+                with self.assertRaisesRegex(mod.Error, f"went out but reads back with {problem}"):
+                    post()
+                gh.read_back, sent = {}, list(gh.mutations)
+                self.assertEqual(load(path)["review_id"], "R_1")
+                with self.assertRaisesRegex(mod.Error, "already posted"):
+                    post()
+                self.assertEqual(gh.mutations, sent)
+
+    def test_replies_that_cannot_be_read_back_are_reported(self):
         gh = self.fake()
-        path, result = self.post_one(gh)
-        self.assertEqual((result["posted"], result["confirmed"]), (1, 1))
-        self.assertIn(["gh", "api", "--hostname", "github.com", "repos/acme/app/pulls/comments/1001"],
-                      [c[:5] for c in gh.calls])
-
-    def assert_refused(self, gh, pattern):
-        path = self.reply_file({"kind": "thread", "target_id": 11, "finding_ids": [],
-                                "body": "fixed"})
-        gh.objects = {"repos/acme/app/pulls/comments/11": THREAD_11}
-        with self.assertRaisesRegex(mod.Error, pattern):
-            self.preview_and_post(path)
-        self.assertEqual(len(gh.posts), 1)
-        self.assertTrue(load(path)["replies"][0]["posted"])
-        self.assertEqual(mod.cmd_post(URL, path, None)["posted"], 0)
-        self.assertEqual(len(gh.posts), 1)
-
-    def test_a_reply_that_reads_back_with_another_body_is_reported(self):
-        gh = self.fake()
-        gh.read_back = {"body": "something else"}
-        self.assert_refused(gh, "body")
-
-    def test_a_reply_that_reads_back_in_another_thread_is_reported(self):
-        gh = self.fake()
-        gh.read_back = {"in_reply_to_id": 99}
-        self.assert_refused(gh, "thread")
-
-    def test_a_reply_that_reads_back_by_another_author_is_reported(self):
-        gh = self.fake()
-        gh.read_back = {"user": {"login": "rev"}}
-        self.assert_refused(gh, "author")
-
-    def test_a_reply_that_cannot_be_read_back_is_reported(self):
-        gh = self.fake()
-        real = gh.rest
-
-        def rest(path):
-            if path.endswith("/comments/1001"):
-                raise mod.Error("gone")
-            return real(path)
-        gh.rest = rest
-        self.assert_refused(gh, "gone")
-
-    def test_a_reply_outside_threads_is_read_back_from_issue_comments(self):
-        gh = self.fake()
-        path = self.reply_file({"kind": "issue", "target_id": None, "finding_ids": [],
-                                "body": "fixed"})
-        self.assertEqual(self.preview_and_post(path)["confirmed"], 1)
-        self.assertIn("repos/acme/app/issues/comments/1001", [c[4] for c in gh.calls
-                                                              if len(c) > 4])
+        gh.state_queue = [mod.Error("gone")]
+        with self.assertRaisesRegex(mod.Error, "went out but could not be read back: gone"):
+            self.post_replies(gh)[1]()
 
     def test_line_endings_do_not_count_as_another_body(self):
         gh = self.fake()
-        gh.objects = {"repos/acme/app/pulls/comments/11": THREAD_11}
-        path = self.reply_file({"kind": "thread", "target_id": 11, "finding_ids": [],
-                                "body": "a\nb"})
-        real = gh.rest
-
-        def rest(path):
-            answer = real(path)
-            return ({**answer, "body": answer["body"].replace("\n", "\r\n")}
-                    if path.endswith("/comments/1001") else answer)
-        gh.rest = rest
-        self.assertEqual(self.preview_and_post(path)["confirmed"], 1)
+        gh.read_back = {"body": "a\r\nb"}
+        self.assertTrue(self.post_replies(gh, "a\nb")[1]()["confirmed"])
 
     def test_a_review_is_read_back(self):
         self.fake()
@@ -2890,7 +2889,7 @@ class GateRecheck(Base):
         gh, path = self.rechecked("✅ Verified — Re-checked: unchanged")
         self.assertEqual(mod.cmd_post(URL, path, None)["verdict"], "PASS")
         self.assertNotIn("M-7", gh.named("submitPullRequestReview")[0]["body"])
-        self.assertEqual((gh.replies(), gh.posts), ({}, []))
+        self.assertEqual(gh.replies(), {})
 
     def test_a_broken_verification_blocks(self):
         gh, path = self.rechecked("💬 Feedback — broken again")
@@ -2906,7 +2905,7 @@ class GateRecheck(Base):
         self.assertEqual(mod.cmd_post(URL, path, None)["verdict"], "BLOCK")
         body = gh.named("submitPullRequestReview")[0]["body"]
         self.assertNotIn(mod.PRIOR_VERIFIED, body)
-        self.assertEqual((gh.replies(), gh.posts), ({}, []))
+        self.assertEqual(gh.replies(), {})
 
     def test_a_broken_verification_can_be_waived(self):
         gh, path = self.rechecked("💬 Feedback — broken again")
@@ -2916,7 +2915,7 @@ class GateRecheck(Base):
         self.assertEqual(mod.cmd_post(URL, path, None)["verdict"], "PASS")
         body = gh.named("submitPullRequestReview")[0]["body"]
         self.assertIn("➖ **M-7**", body)
-        self.assertEqual((gh.replies(), gh.posts), ({}, []))
+        self.assertEqual(gh.replies(), {})
 
     def test_a_first_verification_shows_in_the_body(self):
         gh, path = self.rechecked("✅ Verified — fixed", earlier=False)
@@ -3087,16 +3086,24 @@ class GateReplies(Base):
                 ("T_6", f"✅ **Major M-10**: Confirmed at {SHORT}. moved"))])
         self.assertIn("submitPullRequestReview(", gh.mutations[-1][0])
         self.assertIn("— fixed elsewhere", gh.named("submitPullRequestReview")[0]["body"])
-        self.assertEqual(gh.posts, [])
         self.assertEqual((result["replies"], result["confirmed"], result["review_url"]),
                          (2, True, f"{URL}#pullrequestreview-1"))
+
+    def test_a_gate_reply_goes_to_a_thread_whose_listed_comments_lack_the_finding(self):
+        gh, path = self.gate([("M-7", "💬 Feedback — still broken")])
+        gh.threads = [(False, 4, *range(200, 300), 5)]
+        gh.objects["repos/acme/app/pulls/comments/5"] = {
+            "id": 5, "in_reply_to_id": 4,
+            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7"}
+        mod.cmd_post(URL, path, None)
+        self.assertEqual(list(gh.replies()), ["T_4"])
 
     def test_no_reply_goes_to_a_waived_unchecked_or_unknown_earlier_finding(self):
         gh, path = self.gate([("M-7", "💬 Feedback — waived"), ("M-12", None),
                               ("M-10", "💬 Feedback — x")],
                              {**SOURCES, "M-12": SOURCES["M-7"]}, M_7={"state": "waived"})
         self.assertEqual(mod.cmd_post(URL, path, None)["replies"], 0)
-        self.assertEqual((gh.replies(), gh.posts), ({}, []))
+        self.assertEqual(gh.replies(), {})
 
     def test_a_reply_that_cannot_go_out_stops_the_post_before_anything_goes_out(self):
         self.addCleanup(setattr, mod, "BODY_LIMIT", mod.BODY_LIMIT)
@@ -3108,7 +3115,7 @@ class GateReplies(Base):
                 before = read_text(path)
                 with self.assertRaisesRegex(mod.Error, error):
                     mod.cmd_post(URL, path, None)
-                self.assertEqual((gh.mutations, gh.posts, read_text(path)), ([], [], before))
+                self.assertEqual((gh.mutations, read_text(path)), ([], before))
 
     def test_a_failed_reply_leaves_nothing_posted_and_a_rerun_sends_all_of_it(self):
         for error, lands in ((mod.Rejected("reply refused"), False),
@@ -3120,7 +3127,7 @@ class GateReplies(Base):
                     mod.cmd_post(URL, path, None)
                 self.assertEqual(gh.named("deletePullRequestReview"),
                                  [{"pullRequestReviewId": "R_1"}])
-                self.assertEqual((gh.named("submitPullRequestReview"), gh.posts), ([], []))
+                self.assertEqual(gh.named("submitPullRequestReview"), [])
                 gh.reply_error = None
                 result = mod.cmd_post(URL, path, None)
                 self.assertEqual((result["replies"], result["confirmed"]), (1, True))
@@ -3952,7 +3959,7 @@ class PostedContext(PriorBase):
         self.assertIn("> `src/a.py:3` No expiry", replies[0]["body"])
         self.assertIn("> Bad log", replies[0]["body"])
         self.preview_and_post(self.worded_replies())
-        self.assertNotIn("<!--", gh.posts[-1][1]["body"])
+        self.assertNotIn("<!--", gh.submitted["body"])
         self.add_ids("review:9", "M-1")
         self.add_ids("issue_comment:8", "mi-1")
         _, batches = self.collect()
@@ -4346,6 +4353,37 @@ class Backing(PriorBase):
                 self.assertEqual(self.thread_item_backing(), (False, []))
                 self.review(gh, 4, body=f"{opening} x\n\n- ➖ **M-1** · blocking: x")
                 self.assertEqual(self.thread_item_backing(), (False, ["M-1"]))
+
+    def test_the_body_of_posted_results_backs_only_the_ids_it_shows_as_withdrawn(self):
+        gh = self.inline_item()
+        labels = mod.labels_for("en")
+        for n, (fid, verified) in enumerate((("M-1", True), ("M-2", False)), 3):
+            self.review(gh, n, body=mod.result_of(fid, verified, "", labels, "abc1234")["text"])
+        self.assertEqual(self.thread_item_backing(), (False, []))
+        self.review(gh, 5, body="✅ **Major M-1**: Confirmed.\n\n➖ **Major M-4**: Waived.")
+        self.assertEqual(self.thread_item_backing(), (False, ["M-4"]))
+
+    def test_the_body_of_posted_answers_is_read_as_an_issue_comment_of_the_same_text(self):
+        for body in ("**Major M-1**: Not making this change.",
+                     "@rev **Major M-1**: Fixed in abc1234.\n\n@pal **Minor mi-2**: Fixed."):
+            with self.subTest(body=body):
+                read = []
+                for post in (self.issue_comment, self.review):
+                    gh = self.inline_item()
+                    post(gh, 3, body=body)
+                    read.append(self.thread_item_backing())
+                self.assertEqual(read, [(True, []), (True, [])])
+
+    def test_a_review_of_thread_replies_alone_is_no_item_and_backs_nothing_outside_them(self):
+        gh = self.inline_item()
+        self.review(gh, 3, body="")
+        gh.review_comments.append({"id": 6, "user": {"login": "me"}, "in_reply_to_id": 99,
+                                   "pull_request_review_id": 103, "path": "a", "line": 1,
+                                   "body": "✅ **Major M-1**: Confirmed.",
+                                   "created_at": self.day(3)})
+        backed = self.backed()
+        self.assertNotIn("review:103", backed)
+        self.assertFalse(backed[f"thread:{self.ROOT}"])
 
     def test_only_a_review_body_is_a_gate_review(self):
         for heading in mod.GATE_HEADINGS:
@@ -5536,10 +5574,7 @@ class Wording(Base):
 
     def test_replies_merge_by_index_and_post_the_translation(self):
         gh = self.fake()
-        gh.objects = {"repos/acme/app/pulls/comments/1": {
-            "id": 1, "in_reply_to_id": None,
-            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
-            "user": {"login": "rev"}}}
+        gh.threads = [(False, 1)]
         path = self.save({"replies": [{"kind": "thread", "target_id": 1, "finding_ids": ["M-1"],
                                        "body": "修正しました"}]}, "replies.jsonl")
         self.wording({"comment_lang": "en", "replies": [{"index": 0, "post_body": "Fixed"}]})
@@ -5548,19 +5583,16 @@ class Wording(Base):
         self.assertIn("修正しました", preview)
         self.assertIn("Fixed", read_text(result["post_preview_path"]))
         mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.posts[0][1]["body"], "**Major M-1**: Fixed")
+        self.assertEqual(gh.replies(), {"T_1": "**Major M-1**: Fixed"})
 
     def test_a_drafted_translation_goes_out_without_a_wording_step(self):
         gh = self.fake()
-        gh.objects = {"repos/acme/app/pulls/comments/1": {
-            "id": 1, "in_reply_to_id": None,
-            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
-            "user": {"login": "rev"}}}
+        gh.threads = [(False, 1)]
         path = self.save({"comment_lang": "en", "replies": [
             {"kind": "thread", "target_id": 1, "finding_ids": ["M-1"], "body": "修正しました",
              "post_body": "Fixed"}]}, "replies.jsonl")
         self.preview_and_post(path)
-        self.assertEqual(gh.posts[0][1]["body"], "**Major M-1**: Fixed")
+        self.assertEqual(gh.replies(), {"T_1": "**Major M-1**: Fixed"})
 
     def test_reply_wording_out_of_range_is_refused(self):
         self.fake()
@@ -5587,10 +5619,7 @@ class Wording(Base):
     def thread_replies(self, *bodies):
         """A replies file with a reply to thread n for finding M-n, for each body in turn."""
         gh = self.fake()
-        gh.objects = {f"repos/acme/app/pulls/comments/{n}": {
-            "id": n, "in_reply_to_id": None,
-            "pull_request_url": "https://api.github.com/repos/acme/app/pulls/7",
-            "user": {"login": "rev"}} for n in range(1, len(bodies) + 1)}
+        gh.threads = [(False, n) for n in range(1, len(bodies) + 1)]
         path = self.save({"replies": [
             {"kind": "thread", "target_id": n, "finding_ids": [f"M-{n}"], "body": body}
             for n, body in enumerate(bodies, 1)]}, "replies.jsonl")
@@ -5679,7 +5708,7 @@ class Wording(Base):
         self.assertNotIn("長い説明", preview)
         self.assertEqual(result["post_differs"], [])
         mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.posts[0][1]["body"], "**Major M-1**: 検証しました。")
+        self.assertEqual(gh.replies(), {"T_1": "**Major M-1**: 検証しました。"})
 
     def test_a_rewritten_reply_goes_out_as_its_translation(self):
         gh, path = self.thread_replies("**Major M-1**: 検証した。長い説明")
@@ -5693,7 +5722,7 @@ class Wording(Base):
         self.assertIn("Verified.", read_text(result["post_preview_path"]))
         self.assertEqual(result["post_differs"], ["M-1"])
         mod.cmd_post(URL, path, None)
-        self.assertEqual(gh.posts[0][1]["body"], "**Major M-1**: Verified.")
+        self.assertEqual(gh.replies(), {"T_1": "**Major M-1**: Verified."})
 
     def test_a_malformed_reply_rewrite_is_refused(self):
         _, path = self.thread_replies("**Major M-1**: 検証した。")
@@ -5859,8 +5888,8 @@ class Wording(Base):
 
     def test_a_reply_that_does_not_go_out_or_shows_a_mark_in_code_is_previewed(self):
         mark = "**Major M-7** · non-blocking"
-        for fields in ({"body": mark, "selected": False}, {"body": mark, "posted": True},
-                       {"body": f"`{mark}` was posted."}, {"body": f"See:\n\n```\n{mark}\n```"}):
+        for fields in ({"body": mark, "selected": False}, {"body": f"`{mark}` was posted."},
+                       {"body": f"See:\n\n```\n{mark}\n```"}):
             with self.subTest(fields=fields):
                 _, path = self.thread_replies("x")
                 data = load(path)
@@ -6150,18 +6179,19 @@ class Remote(Base):
         url = "https://ghe.example.test/acme/app/pull/7"
         gh = self.fake()
         gh.remote_url = "https://ghe.example.test/acme/app.git"
-        gh.objects = {"repos/acme/app/pulls/comments/1": {
-            "id": 1, "in_reply_to_id": None,
-            "pull_request_url": "https://ghe.example.test/api/v3/repos/acme/app/pulls/7",
-            "user": {"login": "rev"}}}
-        path = self.reply_file({"kind": "thread", "target_id": 1, "body": "a"})
+        gh.threads = [(False, *range(1, 102))]
+        gh.objects = {"repos/acme/app/pulls/comments/101": {
+            "id": 101, "in_reply_to_id": 1,
+            "pull_request_url": "https://ghe.example.test/api/v3/repos/acme/app/pulls/7"}}
+        path = self.reply_file({"kind": "thread", "target_id": 101, "body": "a"})
         mod.cmd_comments(url, self.dir)
         mod.cmd_raised(url, self.dir)
         mod.cmd_preview(url, path)
         mod.cmd_post(url, path, None)
         calls = [c for c in gh.calls if c[0] == "gh"]
         self.assertTrue(any("graphql" in c for c in calls))
-        self.assertTrue(any("-X" in c for c in calls))
+        self.assertTrue(any("repos/acme/app/pulls/comments/101" in c for c in calls))
+        self.assertEqual(gh.review_state, "COMMENTED")
         for call in calls:
             self.assertEqual(call[call.index("--hostname") + 1], "ghe.example.test")
 

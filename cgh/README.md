@@ -359,8 +359,10 @@ It shows them and posts on your instruction.
   - Anyone who can comment on the pull request can put text into the findings, and the
     confirmation is the last check before the fixes, so do not use it on a pull request you do
     not trust.
-- A reply to a finding from a review body or an issue comment goes out as an issue comment that
-  mentions its author, unless the author is a bot.
+- The replies go out together as one Comment review.
+  - A reply to a finding from a thread goes in that thread.
+  - A reply to a finding from a review body or an issue comment goes in the body of the new review
+    and mentions the finding's author, unless the author is a bot or you.
 - The skill refuses to send replies until the pull request contains the fix commits. A rebase
   changes their hashes, so push them as they are. If you rebased or squashed them, say so, and
   the skill collects the commits again.
@@ -386,6 +388,9 @@ you wrote them by hand, and no one else's. It shows the replies, and posts on yo
 Each reply names the commit checked at. When the code
 follows the fix the finding recommended, the reply leaves out the details. Info findings are
 not verified.
+
+The replies go out together as one Comment review. A finding raised in a thread gets its reply in
+that thread, and the results of all other findings go in the body of the new review.
 
 A sub-agent judges from the conversation where each finding stands: open, declined with a reason,
 verified earlier, or withdrawn by you. It reads the replies in the thread and, for a finding in a
@@ -533,18 +538,20 @@ The state lives on the pull request, so a later run needs nothing from an earlie
   - A finding by anyone else takes a new ID, since IDs others write can collide with yours. The
     reply that answers it shows the ID, and later runs reuse it. Until then, the ID can change from
     run to run.
-- `post` reads back what it sent and reports the URL of anything that reads back differently.
+- `post` reads back the state, the body, and the number of comments of the review it sent, and
+  reports the review's URL when any of them differs. It does not compare the text of each comment.
 
 ## Limitations
 
-- A review from `/cgh:review` or `/cgh:gate` goes out whole, `/cgh:gate`'s replies included, or not
-  at all. When a post fails after creating its pending review, the skill checks that review on
-  GitHub: one that went out counts as posted, and one still pending is deleted, so that you can
-  post it again.
+- What a skill posts goes out as one review, whole or not at all: the review of `/cgh:review`, that
+  of `/cgh:gate` with its replies, and the replies of `/cgh:respond` or `/cgh:resolve`. When a post
+  fails after creating its pending review, the skill checks that review on GitHub: one that went
+  out counts as posted, and one still pending is deleted, so that you can post it again.
   - When the skill cannot tell whether the review went out, it says so: check the pull request,
     discard any pending review left there, and run the skill again from the start.
-- `/cgh:gate` posts nothing when a thread it has to reply in is no longer on the pull request: run
-  it again.
+- `/cgh:gate`, `/cgh:respond`, and `/cgh:resolve` post nothing when a thread they have to reply in
+  is no longer on the pull request: run the skill again. With `/cgh:respond` and `/cgh:resolve`,
+  you can instead tell the skill to leave out the reply to that thread and post the others.
 - Every skill posts only what its last preview showed. When what would go out has changed since,
   such as the verdict of `/cgh:gate`, it previews again, and asks you again unless you told it to
   make that change.
@@ -560,9 +567,9 @@ The state lives on the pull request, so a later run needs nothing from an earlie
 - A PASS goes out as Comment, which does not clear a Request Changes you sent earlier: it stays
   on GitHub until it is dismissed, and dismissing it takes that review's findings out of later
   runs.
-- GitHub allows one pending review per user on a pull request. Submit or discard yours first: when
-  `/cgh:review` or `/cgh:gate` cannot create its own, it posts nothing and tells you to discard the
-  one that may be in the way.
+- GitHub allows one pending review per user on a pull request. Submit or discard yours before any of
+  the four skills posts: when a skill cannot create its own, it posts nothing and tells you to
+  discard the one that may be in the way.
   Discard one that a stopped post left: submitting it would publish only part of the review.
 - Reading finding IDs and judging where findings stand take sub-agents on every run, cost tokens,
   and can vary between runs. An ID removed from a comment's text, or misread, can make a finding

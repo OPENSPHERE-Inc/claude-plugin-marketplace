@@ -42,4 +42,4 @@ Follow § Confirm and post with `{json_path}` = `{tmp_dir}/replies.jsonl`.
 
 ## Step 5 — Report
 
-Report the IDs in `waived` and `demoted` from Step 1, `unverified` and the count of `unchanged` from Step 3, and `posted` and `urls` when Step 4 posted. Then finish.
+Report the IDs in `waived` and `demoted` from Step 1, `unverified` and the count of `unchanged` from Step 3, and, when Step 4 posted, what `post` printed: `review_url` and the counts in `replies` (replies to threads) and `body` (replies in the review body). When its `recovered_from` is not null, add that error: the call failed but the review went out. Then finish.

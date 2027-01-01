@@ -42,4 +42,4 @@ allowed-tools: Skill, Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(c
 
 ## Step 5 — 報告
 
-Step 1 の `waived` と `demoted` の ID、Step 3 の `unverified` の ID と `unchanged` の件数を報告し、Step 4 で投稿したときは `posted` と `urls` も報告する。その後終了する。
+Step 1 の `waived` と `demoted` の ID、Step 3 の `unverified` の ID と `unchanged` の件数を報告し、Step 4 で投稿したときは、`post` が出力した `review_url` と、`replies`（スレッドへの返信）と `body`（レビュー本文に入れた返信）の件数も報告する。その `recovered_from` が null でなければ、その呼び出しは失敗したがレビューは投稿されたとしてそのエラーを添える。その後終了する。

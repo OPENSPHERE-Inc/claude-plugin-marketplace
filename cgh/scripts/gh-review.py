@@ -181,7 +181,7 @@ CHANGES = (("pairs", "pair"), ("files", "file"))
 HEAD_FILES = (("files", "head_file"),)
 DIVERGENCES = (("divergences", "divergence"),)
 # The fields of a draft or a replies file that record what was done with it, not what goes out.
-PROGRESS = ("posted", "attempted", "review_id", "previewed")
+PROGRESS = ("review_id", "previewed")
 LINE_SEPARATORS = {"\u2028": "\\u2028", "\u2029": "\\u2029", "\u0085": "\\u0085"}
 # GraphQL error types that refuse the caller rather than what the call asked for.
 CALLER_ERRORS = {"RATE_LIMITED", "FORBIDDEN", "INSUFFICIENT_SCOPES"}
@@ -499,11 +499,6 @@ def graphql(pr, query, **variables):
 
 def rest_get(pr, path):
     return json.loads(run(["gh", "api", "--hostname", pr.host, path]))
-
-
-def rest_post(pr, path, body):
-    return json.loads(run(["gh", "api", "--hostname", pr.host, "-X", "POST", path,
-                           "--input", "-"], input=json.dumps(body)))
 
 
 def rest_pages(pr, path):
@@ -2591,8 +2586,8 @@ def messages(draft, plan, post):
 
 def checked_size(text, what):
     if len(text) > BODY_LIMIT:
-        raise Error(f"{what} is {len(text)} characters, past GitHub's limit; select fewer "
-                    "findings or shorten them")
+        raise Error(f"{what} is {len(text)} characters, past GitHub's limit; leave some "
+                    "out or shorten the text")
     return text
 
 
@@ -2654,7 +2649,6 @@ def validated_replies(data):
         if not valid_target or not isinstance(body, str) or not body.strip():
             raise Error(f"malformed reply: {entry!r}")
         entry.setdefault("selected", True)
-        entry.setdefault("posted", False)
         ids = entry.setdefault("finding_ids", [])
         verified = entry.setdefault("verified", [])
         if (not finding_ids_only(ids) or not finding_ids_only(verified) or set(verified) - set(ids)
@@ -2717,14 +2711,18 @@ def reply_marks(reply):
     return list(dict.fromkeys(ids)), fields
 
 
+def reply_name(index, reply):
+    target = "" if reply["target_id"] is None else f" {reply['target_id']}"
+    return f"reply {index} ({reply['kind']}{target})"
+
+
 def check_reply_marks(replies):
     """Refuses replies of which one that would go out shows a blocking mark, naming them all."""
     refused = []
     for index, reply in enumerate(replies):
-        ids, fields = reply_marks(reply) if reply["selected"] and not reply["posted"] else ([], [])
+        ids, fields = reply_marks(reply) if reply["selected"] else ([], [])
         if ids:
-            target = "" if reply["target_id"] is None else f" {reply['target_id']}"
-            refused.append(f"reply {index} ({reply['kind']}{target}) would show blocking marks for "
+            refused.append(f"{reply_name(index, reply)} would show blocking marks for "
                            f"{', '.join(ids)} in its {', '.join(fields)}")
     if refused:
         raise Error(f"{'; '.join(refused)}: reword them or put the marks in backticks")
@@ -2740,12 +2738,11 @@ def preview_replies(pr, data, viewer, post):
         lines += [f"## {entry['kind']}{target}{state}", "", f"Findings: {ids}", ""]
         if entry["verified"]:
             lines += [f"Verified: {', '.join(entry['verified'])}", ""]
-        goes_out = entry["selected"] and not entry["posted"]
-        author = reply_author(pr, entry, viewer) if goes_out else None
+        author = reply_author(pr, entry, viewer) if entry["selected"] else None
         if author:
             lines += [f"Mentions: @{author}", ""]
         lines += [shown_reply(entry, post), ""]
-    return "\n".join(lines), {"replies": sum(e["selected"] and not e["posted"] for e in replies),
+    return "\n".join(lines), {"replies": sum(e["selected"] for e in replies),
                               "comment_lang": data.get("comment_lang")}
 
 
@@ -2758,7 +2755,7 @@ def post_differs(data, plan=None):
         return [name for name, text in shown.items() if sent[name] != text]
     ids = []
     for entry in data["replies"]:
-        if entry["selected"] and not entry["posted"] and reply_text(entry, True) != entry["body"]:
+        if entry["selected"] and reply_text(entry, True) != entry["body"]:
             ids += entry["finding_ids"] or [f"{entry['kind']} {entry['target_id']}"]
     return list(dict.fromkeys(ids))
 
@@ -2787,11 +2784,11 @@ def cmd_preview(pr_url, path):
     """
     pr = checked_pr(pr_url)
     data = read_post_file(path)
+    if data.get("review_id"):
+        raise Error(f"this post already started: check {pr.url} and run the skill again from the "
+                    "start")
     plan = None
     if is_draft(data):
-        if data.get("review_id"):
-            raise Error(f"the post of this draft already started: check {pr.url} and run the "
-                        "skill again from the start")
         check_covers(data)
         if not wording_missing(data):
             check_marks(data)
@@ -3002,6 +2999,11 @@ def cmd_wording(pr_url, path):
     return {"path": path, "comment_lang": data.get("comment_lang"), "missing": missing}
 
 
+def add_reply(pr, review_id, thread, body):
+    graphql(pr, ADD_REPLY, input={"pullRequestReviewId": review_id,
+                                  "pullRequestReviewThreadId": thread, "body": body})
+
+
 def add_thread(pr, review_id, finding, draft, as_file):
     body = finding_block(comment_view(finding, True), draft["comment_lang"], as_file)
     path, line = split_location(finding["location"])
@@ -3013,12 +3015,12 @@ def add_thread(pr, review_id, finding, draft, as_file):
     graphql(pr, ADD_THREAD, input=fields)
 
 
-def settle_review(pr, path, draft):
-    """What came of the review the draft records: its URL when it went out, or None when it was
-    pending, now deleted and dropped from the draft. Raises when neither is sure, as when GitHub
+def settle_review(pr, path, data):
+    """What came of the review the data records: its URL when it went out, or None when it was
+    pending, now deleted and dropped from the data. Raises when neither is sure, as when GitHub
     does not find it.
     """
-    review_id = draft["review_id"]
+    review_id = data["review_id"]
     try:
         node = graphql(pr, REVIEW_STATE, id=review_id)["node"] or {}
         if not node.get("state"):
@@ -3026,8 +3028,8 @@ def settle_review(pr, path, draft):
         if node["state"] != "PENDING":
             return node.get("url") or pr.url
         graphql(pr, DELETE_REVIEW, input={"pullRequestReviewId": review_id})
-        del draft["review_id"]
-        write_post_file(path, draft)
+        del data["review_id"]
+        write_post_file(path, data)
     except Exception as e:
         raise Error(f"whether the review went out is unknown ({e}): check {pr.url}, discard any "
                     "pending review left there, and run the skill again from the start") from None
@@ -3056,16 +3058,54 @@ def confirm_review(pr, review_id, url, event, body, comments):
         raise Error(f"the review at {url} went out but reads back with {', '.join(problems)}")
 
 
-def post_review(pr, path, draft):
-    """Sends a draft as one review, all of it or nothing: a pending review takes the comments and,
-    for a gate draft, the replies, and submitting it publishes them. The draft holds review_id
-    meanwhile, by which a failed call or a rerun finds out what came of the review.
-    """
-    if (draft.get("url") or "").casefold() != pr.url.casefold():
-        raise Error(f"{path} is not a draft of {pr.url}")
-    posted = settle_review(pr, path, draft) if draft.get("review_id") else None
+def refuse_posted(pr, path, data):
+    """Refuses a file whose review went out, and deletes a review a stopped run left pending."""
+    posted = settle_review(pr, path, data) if data.get("review_id") else None
     if posted:
         raise Error(f"this review was already posted: {posted}")
+
+
+def submit_review(pr, path, data, view, event, fill, commit=None):
+    """Sends one review, all of it or nothing: fill adds the comments to the pending review whose ID
+    it takes and returns the body and the number of comments, and submitting publishes them. The
+    data holds review_id meanwhile, by which a failed call or a rerun finds out what came of the
+    review. Returns its URL and the error of a failed call it went out despite, or None.
+    """
+    fields = {"pullRequestId": view["id"]}
+    if commit:
+        fields["commitOID"] = commit
+    try:
+        created = graphql(pr, ADD_REVIEW, input=fields)
+        review_id = created["addPullRequestReview"]["pullRequestReview"]["id"]
+    except Exception as e:
+        raise Error(f"{e}; nothing was posted; a pending review of yours may be in the way, left "
+                    "by an earlier post or one you are still writing: discard it on GitHub and "
+                    "post again") from None
+    try:
+        data["review_id"] = review_id
+        write_post_file(path, data)
+        body, count = fill(review_id)
+        submitted = graphql(pr, SUBMIT_REVIEW, input={
+            "pullRequestReviewId": review_id, "event": event, "body": body})
+        url = submitted["submitPullRequestReview"]["pullRequestReview"]["url"]
+    except Exception as e:
+        # GitHub can apply a submit whose response fails.
+        try:
+            url = settle_review(pr, path, data)
+        except Error as unsettled:
+            raise Error(f"{e}; {unsettled}") from None
+        if not url:
+            raise Error(f"{e}; nothing was posted") from None
+        return url, str(e)
+    confirm_review(pr, review_id, url, event, body, count)
+    return url, None
+
+
+def post_review(pr, path, draft):
+    """Sends a draft: its findings and, for a gate draft, the replies."""
+    if (draft.get("url") or "").casefold() != pr.url.casefold():
+        raise Error(f"{path} is not a draft of {pr.url}")
+    refuse_posted(pr, path, draft)
     view = view_for_draft(pr, draft)
     if view["headRefOid"] != draft["head_sha"]:
         raise Error(f"the pull request moved past the reviewed head {draft['head_sha']} to "
@@ -3085,20 +3125,10 @@ def post_review(pr, path, draft):
     for name, text in texts.items():
         checked_size(text, name)
     threads = reply_threads(pr, draft)
-    try:
-        created = graphql(pr, ADD_REVIEW, input={"pullRequestId": view["id"],
-                                                 "commitOID": draft["head_sha"]})
-        review_id = created["addPullRequestReview"]["pullRequestReview"]["id"]
-    except Exception as e:
-        raise Error(f"{e}; nothing was posted; a pending review of yours may be in the way, left "
-                    "by an earlier post or one you are still writing: discard it on GitHub and "
-                    "post again") from None
     to_body, fallbacks = [], []
     counts = {"inline": 0, "file": 0, "replies": 0}
-    recovered = None
-    try:
-        draft["review_id"] = review_id
-        write_post_file(path, draft)
+
+    def fill(review_id):
         for finding in plan["selected"]:
             place = finding["placement"]
             if place == "body":
@@ -3119,29 +3149,17 @@ def post_review(pr, path, draft):
                     fallbacks.append(finding["id"])
                 to_body.append(finding)
         for fid, thread in threads.items():
-            graphql(pr, ADD_REPLY, input={"pullRequestReviewId": review_id,
-                                          "pullRequestReviewThreadId": thread, "body": texts[fid]})
+            add_reply(pr, review_id, thread, texts[fid])
             counts["replies"] += 1
         body = checked_size(review_body(draft, plan, to_body, True), "the review body")
-        submitted = graphql(pr, SUBMIT_REVIEW, input={
-            "pullRequestReviewId": review_id, "event": plan["event"], "body": body})
-        url = submitted["submitPullRequestReview"]["pullRequestReview"]["url"]
-    except Exception as e:
-        # GitHub can apply a submit whose response fails.
-        try:
-            url = settle_review(pr, path, draft)
-        except Error as unsettled:
-            raise Error(f"{e}; {unsettled}") from None
-        if not url:
-            raise Error(f"{e}; nothing was posted") from None
-        recovered = str(e)
-    if not recovered:
-        confirm_review(pr, review_id, url, plan["event"], body, sum(counts.values()))
+        return body, sum(counts.values())
+
+    url, recovered = submit_review(pr, path, draft, view, plan["event"], fill, draft["head_sha"])
     return {
         "review_url": url,
         "event": plan["event"], "verdict": plan["verdict"], "own_pr": plan["own_pr"],
         **counts, "body": len(to_body),
-        "fallbacks": fallbacks, "recovered_from": recovered, "confirmed": not recovered,
+        "fallbacks": fallbacks, "recovered_from": recovered, "confirmed": recovered is None,
     }
 
 
@@ -3172,84 +3190,43 @@ def reply_author(pr, entry, viewer):
     return login if login and login != viewer else None
 
 
-def reply_request(pr, entry, viewer):
-    """Where a reply is sent, the comment it answers, the comments it joins there, and its body."""
-    body = shown_reply(entry, True)
-    if entry["kind"] == "thread":
-        comment = rest_get(pr, f"repos/{pr.repo}/pulls/comments/{entry['target_id']}")
-        if not belongs(pr, comment.get("pull_request_url"), "pulls"):
-            raise not_on_pr(pr, entry["target_id"])
-        answered = comment.get("in_reply_to_id") or entry["target_id"]
-        collection = f"repos/{pr.repo}/pulls/{pr.number}/comments"
-        path = f"{collection}/{answered}/replies"
-    else:
-        author = reply_author(pr, entry, viewer)
-        if author:
-            body = f"@{author} {body}"
-        answered = entry["target_id"]
-        collection = path = f"repos/{pr.repo}/issues/{pr.number}/comments"
-    return path, answered, collection, checked_size(body, "a reply")
-
-
-def sent_reply(pr, entry, collection, answered, body, viewer):
-    """The URL of the viewer's comment with this body in the collection, in the answered thread for
-    a thread reply, or None.
-    """
-    for comment in rest_pages(pr, collection):
-        same = same_text(comment.get("body"), body)
-        in_place = entry["kind"] != "thread" or comment.get("in_reply_to_id") == answered
-        if same and in_place and comment_author(comment) == viewer:
-            return comment.get("html_url") or pr.url
-    return None
-
-
-def confirm_reply(pr, entry, sent, answered, body, viewer):
-    """Reads a reply back and returns its URL."""
-    url = sent.get("html_url") or pr.url
-    kind = "pulls" if entry["kind"] == "thread" else "issues"
-    try:
-        comment = rest_get(pr, f"repos/{pr.repo}/{kind}/comments/{sent.get('id')}")
-    except Error as e:
-        raise Error(f"the reply at {url} went out but could not be read back: {e}") from None
-    problems = []
-    if not same_text(comment.get("body"), body):
-        problems.append("another body")
-    if comment_author(comment) != viewer:
-        problems.append(f"author {comment_author(comment)}")
-    if entry["kind"] == "thread" and comment.get("in_reply_to_id") != answered:
-        problems.append(f"thread {comment.get('in_reply_to_id')} for {answered}")
-    if problems:
-        raise Error(f"the reply at {url} went out but reads back with {', '.join(problems)}")
-    return comment.get("html_url") or url
-
-
 def post_replies(pr, path, data):
-    """Sends the replies one at a time. The file marks each as attempted before it goes out and as
-    posted after, so that a rerun sends none twice.
+    """Sends the selected replies as one comment review: those to threads as its comments, and the
+    others, joined in the order of the file, as its body.
     """
-    replies = validated_replies(data)
-    if not data.get("comment_lang") and any(e["selected"] and not e["posted"] for e in replies):
+    refuse_posted(pr, path, data)
+    replies = [(index, entry) for index, entry in enumerate(validated_replies(data))
+               if entry["selected"]]
+    if not replies:
+        raise Error("no reply is selected")
+    if not data.get("comment_lang"):
         raise Error("the wording is not complete, run gh-review.py wording first")
     refuse_unpreviewed(data)
-    viewer = view_pr(pr, require_open=False)["viewer"]
-    urls = []
-    for entry in replies:
-        if not entry["selected"] or entry["posted"]:
-            continue
-        target, answered, collection, body = reply_request(pr, entry, viewer)
-        # GitHub can apply a post whose response fails.
-        url = None
-        if entry.get("attempted"):
-            url = sent_reply(pr, entry, collection, answered, body, viewer)
-        sent = None
-        if not url:
-            entry["attempted"] = True
-            write_post_file(path, data)
-            sent = rest_post(pr, target, {"body": body})
-        entry["posted"] = True
-        write_post_file(path, data)
-        urls.append(confirm_reply(pr, entry, sent, answered, body, viewer) if sent else url)
-    return {"posted": len(urls), "urls": urls, "confirmed": len(urls)}
+    view = view_pr(pr, require_open=False)
+    in_threads, outside = [], []
+    for index, entry in replies:
+        text = shown_reply(entry, True)
+        if entry["kind"] == "thread":
+            name = reply_name(index, entry)
+            in_threads.append((name, entry["target_id"], checked_size(text, name)))
+        else:
+            author = reply_author(pr, entry, view["viewer"])
+            outside.append(f"@{author} {text}" if author else text)
+    body = checked_size("\n\n".join(outside), "the review body")
+    threads = thread_ids(pr, [target for _, target, _ in in_threads])
+    lost = [name for name, target, _ in in_threads if target not in threads]
+    if lost:
+        raise Error(f"no thread of {pr.url} holds the comment answered by {', '.join(lost)}; leave "
+                    "them out or run the skill again")
+
+    def fill(review_id):
+        for _, target, text in in_threads:
+            add_reply(pr, review_id, threads[target], text)
+        return body, len(in_threads)
+
+    url, recovered = submit_review(pr, path, data, view, "COMMENT", fill)
+    return {"review_url": url, "replies": len(in_threads), "body": len(outside),
+            "recovered_from": recovered, "confirmed": recovered is None}
 
 
 def base_changed_after(pr, moment):
@@ -3293,9 +3270,10 @@ def cmd_pushed(pr_url, commits_path):
 
 
 def cmd_post(pr_url, path, commits_path):
-    """Sends the draft or the replies file at path and reads back what went out. confirmed says how
-    much was read back: a review that went out although a call failed is not. With commits_path,
-    what fixes wrote, nothing goes out until the pull request contains those commits.
+    """Sends the draft or the replies file at path as one review, all of it or nothing, and reads it
+    back. confirmed is false for a review that went out although a call failed, which is not read
+    back. With commits_path, what fixes wrote, nothing goes out until the pull request contains
+    those commits.
     """
     pr = checked_pr(pr_url)
     data = read_post_file(path)
@@ -3356,15 +3334,38 @@ def review_threads(pr):
     return threads
 
 
+def thread_ids(pr, comment_ids):
+    """The node ID of the thread that holds each review comment, by comment ID. A comment that
+    no thread holds is left out.
+    """
+    threads = review_threads(pr) if comment_ids else {}
+    found = {}
+    for comment_id in comment_ids:
+        root = comment_id
+        if root not in threads:
+            try:
+                comment = rest_get(pr, f"repos/{pr.repo}/pulls/comments/{comment_id}")
+            except Error as e:
+                if "(HTTP 404)" not in str(e):
+                    raise
+                continue
+            if not belongs(pr, comment.get("pull_request_url"), "pulls"):
+                raise not_on_pr(pr, comment_id)
+            root = comment.get("in_reply_to_id")
+        if root in threads:
+            found[comment_id] = threads[root]["id"]
+    return found
+
+
 def reply_threads(pr, draft):
     """The node ID of the thread each of gate_replies goes in, by finding ID."""
     targets = {p["id"]: p["target"]["id"] for p in draft["prior"] if result_place(p) == "thread"}
-    threads = review_threads(pr) if targets else {}
+    threads = thread_ids(pr, list(targets.values()))
     lost = [fid for fid, comment in targets.items() if comment not in threads]
     if lost:
         raise Error(f"no thread of {pr.url} holds the comment that raised {', '.join(lost)}; run "
                     "the skill again")
-    return {fid: threads[comment]["id"] for fid, comment in targets.items()}
+    return {fid: threads[comment] for fid, comment in targets.items()}
 
 
 def cmd_raised(pr_url, tmp_dir, discussion=False):
@@ -3625,7 +3626,7 @@ def reply_of(kind, target_id, results, short):
 
 def grouped_replies(results, short):
     """The replies of the results, each with its finding's target and quote: one in the thread of
-    each finding raised in a thread, then one issue comment for all the others.
+    each finding raised in a thread, then one outside threads for all the others.
     """
     replies = [reply_of("thread", r["target"]["id"], [r], short)
                for r in results if r["target"]["kind"] == "thread"]
@@ -3648,7 +3649,7 @@ def cmd_replies(pr_url, tmp_dir, document, lang):
     metadata line, whose reply records, whether made here or by /cgh:respond, hold:
 
         kind, target_id  thread, review, or issue_comment with the ID of the comment it answers, or
-                         issue with null
+                         issue with null for one outside threads that answers no single comment
         finding_ids      the findings it speaks of
         body, post_body  its text in the preview's language and, when it differs, as it goes out
         selected         whether it goes out, true when left out
