@@ -343,6 +343,12 @@ BLOCKING_WORDS = {labels[name]: name == "blocking" for labels in LABELS.values()
                   for name in ("blocking", "non_blocking")}
 # The verdict heading review_body writes at the start of a gate review's body.
 GATE_HEADINGS = tuple(f"## {labels['gate']}:" for labels in LABELS.values())
+# The count line review_body writes at the start of a /cgh:review review's body.
+SEVERITY_COUNT = rf"(?:{'|'.join(SEVERITIES.values())}) [0-9]+"
+FINDINGS_LINE_RE = re.compile(
+    rf"(?:{'|'.join(labels['findings'] for labels in LABELS.values())}): "
+    rf"{SEVERITY_COUNT}(?: / {SEVERITY_COUNT})* \([0-9a-f]{{{SHORT_SHA}}}\)[ \t\r]*$",
+    re.M)
 # The headings review_body writes over the result lines and over the finding blocks.
 RESULTS_HEADINGS = tuple(f"### {labels['prior']}" for labels in LABELS.values())
 RAISED_HEADINGS = tuple(f"### {labels['out_of_diff']}" for labels in LABELS.values())
@@ -1018,6 +1024,11 @@ def is_gate_review(review):
     return visible_body(review).startswith(GATE_HEADINGS)
 
 
+def is_findings_review(review):
+    """Whether a review's visible body opens with the count line of a /cgh:review review."""
+    return bool(FINDINGS_LINE_RE.match(visible_body(review)))
+
+
 def withdrawn_ids(text, gate):
     """The finding IDs a verification result shows as withdrawn, with ➖ in their result headings,
     or None for a visible text that is not a verification result: neither the body of a gate review
@@ -1033,7 +1044,7 @@ def withdrawn_ids(text, gate):
 def later_outside(item, own_outside):
     """The withdrawn_ids of each of the viewer's review bodies and issue comments written after
     the item, other than the one holding it: `own_outside` holds the key, time, and withdrawn_ids
-    of each.
+    of each, empty for the body of a /cgh:review review.
     """
     if not item["created_at"]:
         return []
@@ -1043,9 +1054,9 @@ def later_outside(item, own_outside):
 
 def backing(item, own_outside, in_thread):
     """What the viewer's replies in the item's thread, whose withdrawn_ids `in_thread` holds, and
-    the comments later_outside takes for it back: whether any of them is not a verification result,
-    which backs the withdrawal of any finding of the item, and the sorted IDs the verification
-    results among them show as withdrawn.
+    the comments later_outside takes for it back: whether any of them is neither a verification
+    result nor the body of a /cgh:review review, and so backs the withdrawal of any finding of the
+    item, and the sorted IDs the verification results among them show as withdrawn.
     """
     withdrawn = later_outside(item, own_outside) + in_thread
     return None in withdrawn, sorted({fid for ids in withdrawn for fid in ids or []})
@@ -1163,7 +1174,8 @@ def posted_items(pr, viewer, earlier):
     outside = [{"key": f"review:{r.get('id')}", **spoken(r, viewer)} for r in reviews]
     outside += [{"key": f"issue_comment:{c.get('id')}", **spoken(c, viewer)}
                 for c in issue_comments]
-    own_outside = [(f"review:{r.get('id')}", comment_time(r), withdrawn(r, r.get("id")))
+    own_outside = [(f"review:{r.get('id')}", comment_time(r),
+                    [] if is_findings_review(r) else withdrawn(r, r.get("id")))
                    for r in filter(own, standing)]
     own_outside += [(f"issue_comment:{c.get('id')}", comment_time(c), withdrawn(c))
                     for c in filter(own, issue_comments)]
