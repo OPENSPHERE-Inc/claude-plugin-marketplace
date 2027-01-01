@@ -339,7 +339,9 @@ These hold across skills; a change that breaks one breaks a workflow silently.
   - § Documentation text of `creview/rules/sub-agent.md` and of `cdev/rules/teammate.md` hold
     the same definition (§ 人向けテキスト in their `src/` masters), and
     `cgh/skills/gate/templates/blocking-judge.md` restates it in a self-contained form. It
-    decides what the skills treat leniently without `--strict-docs`.
+    decides what the skills treat leniently without `--strict-docs`. The exception `/cgh:gate`
+    makes for a security problem in a project memory file is in both `blocking-judge.md` and
+    `cgh/rules/gate-focus-code.md`.
   - `creview/skills/rounds/templates/divergence-check.md` defines the chain link, the
     non-shrinking chain, and the oscillation. For `/cgh:gate`,
     `cgh/skills/gate/templates/divergence-links.md` restates the link and what reverts a fix,

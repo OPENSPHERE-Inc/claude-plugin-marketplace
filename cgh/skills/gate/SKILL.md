@@ -1,6 +1,6 @@
 ---
 name: gate
-description: Run a merge gate on a self-reviewed GitHub pull request given by URL, judging whether it can merge as it stands with nothing broken, nothing regressed, and no untracked residue (by default, a problem only in documentation, code comments, or the pull request's title or description does not count), and on the user's instruction post PASS or BLOCK with the findings. Run it again after fixes until it passes; later runs check the earlier findings. Use when the user asks whether a pull request is ready to merge. It never approves or merges.
+description: Run a merge gate on a self-reviewed GitHub pull request given by URL, judging whether it can merge as it stands with nothing broken, nothing regressed, and no untracked residue (by default, a problem only in documentation, code comments, or the pull request's title or description does not count, except a security problem in a project memory file such as CLAUDE.md or AGENTS.md), and on the user's instruction post PASS or BLOCK with the findings. Run it again after fixes until it passes; later runs check the earlier findings. Use when the user asks whether a pull request is ready to merge. It never approves or merges.
 allowed-tools: Skill, Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(cd:*), Bash(mkdir:*), Bash(git rev-parse:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py:*), Bash(${CLAUDE_PLUGIN_ROOT}/scripts/del-tmp.sh:*), Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lib/scratch-guard.py --main-root)
 ---
 
@@ -12,7 +12,7 @@ If the argument is `$ARGUMENTS`, interpret it as the pull request URL (`{pr_url}
 
 `--adversarial` (default OFF) — Pass `--adversarial` to the code stage's `/creview:start` (Step 2).
 
-`--strict-docs` (default OFF) — Pass `--strict-docs` to the code stage's `/creview:start` and have that stage's reviewers, triage, and estimates treat documentation for people and prose comments as code (Step 2), and judge blocking with `strict_docs` = `on` (Step 3).
+`--strict-docs` (default OFF) — Pass `--strict-docs` to the code stage's `/creview:start` and have that stage's reviewers, triage, and estimates treat documentation for people and prose comments as code (Step 2), and judge blocking with `strict_docs` = `on` (Step 3). Without it, a security problem the change adds to a project memory file, such as `CLAUDE.md` or `AGENTS.md`, still counts as a problem in the code.
 
 `--trust` (default OFF) — Pass `--trust` to `gh-review.py prior` and to both stages' `/creview:start`, so that a worktree of the pull request has its agent files.
 
