@@ -131,11 +131,11 @@ allowed-tools: Agent, ExitWorktree, Read, Write, Edit, Glob, Grep, Bash(cd:*), B
 
 ## ステップ 3 — コメントレビューとプロンプトレビュー（comment-sensei と prompt-sensei のサブエージェントへ委譲）
 
-修正サブエージェントが追加・変更したコメントが `${CLAUDE_PLUGIN_ROOT}/rules/comment.md` の規律に違反していないかを comment-sensei にレビューさせ、違反があれば修正させる。comment-sensei には今回の修正差分（`fetch-diff.sh` 出力）とレビュードキュメント（`{document_path}`）を渡し、変更されたコメントを把握しつつ各指摘の趣旨を棄損しない範囲で調整させる。追加・変更されたコメントが無い場合、サブエージェントは何もせず終了してよい。
+修正サブエージェントが追加・変更したコメントが `${CLAUDE_PLUGIN_ROOT}/rules/comment.md` の規律に違反していないかを comment-sensei にレビューさせ、違反があれば修正させる。comment-sensei には今回の修正差分（`fetch-diff.sh` 出力）、修正前に取った同じ出力（`{tmp_dir}/baseline.txt`）、レビュードキュメント（`{document_path}`）を渡し、修正前からあったコメントには触れさせず、変更されたコメントを各指摘の趣旨を棄損しない範囲で調整させる。追加・変更されたコメントが無い場合、サブエージェントは何もせず終了してよい。
 
 リーダーは起動前に `${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh HEAD {tmp_dir}/changes.txt` で修正差分を取得する。`Agent(subagent_type="creview:comment-sensei", prompt=...)` で起動する。
 
-テンプレート `comment-review.md`、`template_id` `4a8e2d6f-9b15-4c73-8a2d-7f1e5c9b3d68`、変数 `plugin_root = ${CLAUDE_PLUGIN_ROOT}`、`main_root = {main_root}`, `target_dir = {target_dir}`、`tmp_dir = {tmp_dir}`、`diff_path = {tmp_dir}/changes.txt`、`document_path = {document_path}`、オーバーライド `(該当なし)`。戻り値: `{reviewed_paths, fix_count, template_id}`。
+テンプレート `comment-review.md`、`template_id` `4a8e2d6f-9b15-4c73-8a2d-7f1e5c9b3d68`、変数 `plugin_root = ${CLAUDE_PLUGIN_ROOT}`、`main_root = {main_root}`, `target_dir = {target_dir}`、`tmp_dir = {tmp_dir}`、`diff_path = {tmp_dir}/changes.txt`、`baseline_path = {tmp_dir}/baseline.txt`、`document_path = {document_path}`、オーバーライド `(該当なし)`。戻り値: `{reviewed_paths, fix_count, template_id}`。
 
 comment-sensei が戻った後、プロンプトレビューを実行する。`{tmp_dir}/statuses/*.jsonl` の `files` 配列のみを読む（判定本文ではなく運用データである）。それらのファイルに拡張子 `.md` のものが無い場合は、プロンプトレビューをスキップし、空の `prompt_files` を保持する。そうでなければ `${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh HEAD {tmp_dir}/changes.txt` を再度実行し、`Agent(subagent_type="creview:prompt-sensei", prompt=...)` で起動する。Sub はそれらのファイルのうちどれが AI 向けプロンプトファイルかを判定する。
 

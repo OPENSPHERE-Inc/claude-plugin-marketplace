@@ -25,6 +25,10 @@ marketplace and exercise the scenarios below.
   Check that:
   - The README matches the fixed code.
   - The finding gets one new `Status:` line.
+- `/creview:respond` in a working tree where a source file holds an uncommitted `FIXME:` comment and
+  an uncommitted `TODO:` comment, on a document with a finding whose plan edits that file and no
+  finding about either comment.
+  Check that both comments are still in the file with their original wording.
 - `/creview:start` with a pull request URL, both with HEAD at the pull request's head and with
   HEAD elsewhere, where it reviews in a worktree.
   It needs an authenticated `gh`.

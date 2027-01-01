@@ -131,11 +131,11 @@ Template `fix.md`, `template_id` `2f8a1c5d-7b94-4e63-a1c8-5d3f9b2e7a14`, variabl
 
 ## Step 3 — Comment review and prompt review (delegate to the comment-sensei and prompt-sensei sub-agents)
 
-Have comment-sensei review whether comments added or modified by the fix sub-agents violate the discipline in `${CLAUDE_PLUGIN_ROOT}/rules/comment.md` and fix any violations. Pass comment-sensei the current fix diff (`fetch-diff.sh` output) and the review document (`{document_path}`) so it sees the changed comments and adjusts them only within bounds that do not distort each finding's intent. If no added or modified comments exist, the sub-agent may finish without making any changes.
+Have comment-sensei review whether comments added or modified by the fix sub-agents violate the discipline in `${CLAUDE_PLUGIN_ROOT}/rules/comment.md` and fix any violations. Pass comment-sensei the current fix diff (`fetch-diff.sh` output), the same output taken before the fixes (`{tmp_dir}/baseline.txt`), and the review document (`{document_path}`) so it leaves the comments from before the fixes alone and adjusts the changed ones only within bounds that do not distort each finding's intent. If no added or modified comments exist, the sub-agent may finish without making any changes.
 
 Before launching, the leader runs `${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh HEAD {tmp_dir}/changes.txt` to capture the fix diff. Launch via `Agent(subagent_type="creview:comment-sensei", prompt=...)`.
 
-Template `comment-review.md`, `template_id` `4a8e2d6f-9b15-4c73-8a2d-7f1e5c9b3d68`, variables `plugin_root = ${CLAUDE_PLUGIN_ROOT}`, `main_root = {main_root}`, `target_dir = {target_dir}`, `tmp_dir = {tmp_dir}`, `diff_path = {tmp_dir}/changes.txt`, `document_path = {document_path}`, overrides `(none)`. Return value: `{reviewed_paths, fix_count, template_id}`.
+Template `comment-review.md`, `template_id` `4a8e2d6f-9b15-4c73-8a2d-7f1e5c9b3d68`, variables `plugin_root = ${CLAUDE_PLUGIN_ROOT}`, `main_root = {main_root}`, `target_dir = {target_dir}`, `tmp_dir = {tmp_dir}`, `diff_path = {tmp_dir}/changes.txt`, `baseline_path = {tmp_dir}/baseline.txt`, `document_path = {document_path}`, overrides `(none)`. Return value: `{reviewed_paths, fix_count, template_id}`.
 
 After comment-sensei returns, run the prompt review. Read only the `files` arrays of `{tmp_dir}/statuses/*.jsonl` (operational data, not decision body). When none of those files has the `.md` extension, skip the prompt review and hold an empty `prompt_files`. Otherwise run `${CLAUDE_PLUGIN_ROOT}/scripts/fetch-diff.sh HEAD {tmp_dir}/changes.txt` again and launch via `Agent(subagent_type="creview:prompt-sensei", prompt=...)`. The Sub decides which of those files are AI-facing prompt files.
 
