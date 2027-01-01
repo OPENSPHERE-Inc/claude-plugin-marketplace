@@ -108,6 +108,15 @@ marketplace and exercise the scenarios below.
   - In the result file, `end_reason` is `error`, `error.phase` is `worktree`, and `error.round`
     is 1.
   - No branch has a new commit, and the uncommitted change in the main working tree is still there.
+- `/creview:rounds` again with the options of the previous two runs, from the same branch, `HEAD`,
+  and uncommitted change, this time with a real break.
+  At each wait, exit Claude Code, start it again with `claude --resume` at the main working tree's
+  root, and tell it to continue.
+  Check that:
+  - After each resume, the first `git rev-parse --show-toplevel` in the session prints the main
+    working tree's root. When it prints the worktree's path, the resume kept the working directory,
+    and the run does not exercise the return to the worktree.
+  - The checks of the first of these runs, in which the session returns to the worktree, hold.
 - `/cdev:coding`, in a runtime with background subagents and inter-agent messaging, on each of
   the following:
   - A task without AI-facing prompt files.
