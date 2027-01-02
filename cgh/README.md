@@ -145,8 +145,9 @@ comment records nothing.
   when its problem is one the gate looks for, unless the code shows it absent. An unanswered one
   counts only when its problem is one the gate looks for and holds in the code.
 
-- **BLOCK** (Request Changes): a posted finding or an earlier gate finding still not resolved or
-  not verified is blocking, or the pull request has merge conflicts.
+- **BLOCK** (Request Changes): a posted finding or an earlier gate finding still not resolved, not
+  verified, or with its withdrawal not confirmed is blocking, or the pull request has merge
+  conflicts.
 - **PASS** (Comment): otherwise. PASS is not an approval.
 
 With `--force-comment`, a BLOCK goes out as Comment as well, never as Request Changes.
@@ -204,8 +205,9 @@ Run it again after fixes until it passes. A later run verifies the earlier gate 
 current head with `/creview:resolve` and reviews the whole pull request again.
 
 - The new review body lists each earlier finding with its ID, whether it blocks, and its state:
-  resolved, not resolved, not verified, or waived.
-  - A finding not resolved or not verified links to the thread or comment that raised it.
+  resolved, not resolved, not verified, withdrawal not confirmed, or waived.
+  - A finding not resolved, not verified, or with its withdrawal not confirmed links to the thread
+    or comment that raised it.
 - Each verification result is explained in one place. When the code follows the fix the finding
   recommended, the details are left out.
   - A finding raised in a thread gets a reply in that thread, which names the commit checked at.
@@ -216,6 +218,16 @@ current head with `/creview:resolve` and reviews the whole pull request again.
 - To accept an earlier finding without a fix, tell the skill to waive it at the preview: it no
   longer counts toward the verdict, it gets no reply or explanation, and later runs do not report
   it again.
+- A comment that seems to withdraw an earlier finding does not settle it by itself. The finding is
+  checked against the code like the others, and one found resolved shows as resolved.
+  - When the check does not find it resolved, the preview shows why it was judged withdrawn and asks
+    you whether to waive it. Waive it as above, or say that it is not withdrawn. In the latter case,
+    it goes out as an ordinary finding not resolved or not verified.
+  - When you tell the skill to post without deciding, the review body shows the finding as
+    "withdrawal not confirmed" with no explanation, and its thread gets no reply. It counts toward
+    the verdict as a finding not resolved does, and the next run asks again.
+  - The check is skipped only when the last result you posted for the finding shows it waived, with
+    `➖`, and the conversation has not reopened it since.
 - Earlier findings already verified are checked again. One that still holds is left out of the
   review body and gets no reply, and one that no longer holds is reported as not resolved again.
 - A problem an earlier finding records is not raised again as a new finding: verifying that
@@ -255,8 +267,9 @@ whether that is happening. It looks for two forms of divergence:
   for a change that contradicts it.
 
 A run here is a gate review of yours that is on the pull request and not dismissed, or the current
-one. The runs of a chain need not be consecutive. Waived findings and unsettled discussions are
-left out. The check works the same with `--incremental`.
+one. The runs of a chain need not be consecutive. Waived findings, findings whose withdrawal is
+not confirmed, and unsettled discussions are left out. The check works the same with
+`--incremental`.
 
 When there is a divergence, a sub-agent investigates its source. The skill then stops and shows
 you, for each divergence, the findings run by run with the fixes between them, the source, and one
@@ -286,6 +299,8 @@ about the divergence:
   toward the verdict, since the redesign finding carries its problem.
 - When you drop it at the preview, the findings it covers come back, and the skill shows a new
   preview. You can also ask for a redesign at the preview.
+- It can cover an earlier finding whose withdrawal is not confirmed only after you say at the
+  preview that the finding is not withdrawn.
 - Later runs verify it as one finding, which is resolved only when every problem it lists is, and
   count chains anew from it.
 
@@ -396,6 +411,16 @@ A sub-agent judges from the conversation where each finding stands: open, declin
 verified earlier, or withdrawn by you. It reads the replies in the thread and, for a finding in a
 review body or an issue comment, the conversation outside threads.
 
+A finding judged withdrawn is checked against the code like the others, and one found resolved gets
+the ordinary reply saying so. When it is not resolved, the preview shows why it was judged withdrawn
+and asks you whether to waive it:
+
+- **You waive it**: a result with `➖` goes out, saying that you waived the finding, and later runs
+  neither check it nor ask about it unless the conversation reopens it.
+- **You say that it is not withdrawn**: the ordinary reply that it is not resolved goes out.
+- **You tell the skill to post without deciding**: that finding alone gets no reply and stays as it
+  is, and the next run asks again. When no other reply is left to post, nothing goes out.
+
 A decline counts only from the pull request's assignees or, with none, its author, and anyone
 else's word only when one of them can be taken to have stated it. Verification checks the facts a
 decline states against the code.
@@ -476,8 +501,7 @@ does.
 
 An earlier gate finding keeps the judgment it was posted with: a finding on the description or
 on documentation text that a run with `--strict-docs` posted as blocking still blocks a later
-run without it while it is not resolved or not verified. You can change the judgment at the
-preview.
+run without it until it is resolved or waived. You can change the judgment at the preview.
 
 ## `--trust`
 
@@ -511,6 +535,9 @@ The state lives on the pull request, so a later run needs nothing from an earlie
 - Where a finding stands is judged from the conversation and the code, since people and AI work
   on a pull request with or without these skills. A reply by hand counts as much as one from a
   skill.
+  - Withdrawing one of your own findings is different in `/cgh:gate` and `/cgh:resolve`: only a
+    result with `➖` ends the checks of the finding. Any other comment that seems to withdraw it
+    leads to the question at the preview when the finding is not resolved.
 - Whether an earlier gate finding blocks is read only from what `/cgh:gate` posted: the finding's
   heading, in its own comment or in the body of the gate review, and the finding's line among the
   earlier findings in the body of a later gate review.

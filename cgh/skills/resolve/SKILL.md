@@ -32,7 +32,7 @@ Run `creview:resolve` with `{document_path}`. Overrides for every verification s
 
 ## Step 3 — Replies
 
-Run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py replies '{pr_url}' '{tmp_dir}' '{document_path}' --lang {lang}`. It writes `{tmp_dir}/replies.jsonl` and prints `replies`, `unverified`, the findings that got no result, `unchanged`, the findings verified earlier whose verification still holds, which get no reply, and `pr_body_path`. When `replies` is 0, continue at Step 5.
+Run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py replies '{pr_url}' '{tmp_dir}' '{document_path}' --lang {lang}`. It writes `{tmp_dir}/replies.jsonl` and prints `replies`, `unverified`, the findings that got no result, `unchanged`, the findings verified earlier whose verification still holds, which get no reply, and `pr_body_path`. A finding judged withdrawn that the check did not find resolved has a `reply` line of its own, with `withdrawal`, the basis of the judgment, and with `selected` and `waived` false. When `replies` is 0, continue at Step 5.
 
 Replies go out in the language of the pull request's description. Read `{tmp_dir}/replies.jsonl`, `{pr_body_path}`, and `${CLAUDE_PLUGIN_ROOT}/rules/wording.md`, and write `{tmp_dir}/wording-1.jsonl` as its § Verification replies says. Then run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/gh-review.py wording '{pr_url}' '{tmp_dir}/replies.jsonl'`. When its error names `wording-1.jsonl`, which it has removed, or it prints `comment_lang` as null, write the file again and run it again. On a second failure, a second null, or any other non-zero exit, abort with its error.
 
@@ -40,6 +40,12 @@ Replies go out in the language of the pull request's description. Read `{tmp_dir
 
 Follow § Confirm and post with `{json_path}` = `{tmp_dir}/replies.jsonl`.
 
+On a `reply` line with `withdrawal`, write the user's decision in these two fields only, and leave `body` and `post_body` as they are:
+
+- The user waives the finding: `waived` and `selected` true. The script writes a `➖` result in place of the reply, and later runs neither check the finding nor ask about it.
+- The user says that it is not withdrawn: `selected` true and `waived` false.
+- No decision, or one taken back: both false.
+
 ## Step 5 — Report
 
-Report the IDs in `waived` and `demoted` from Step 1, `unverified` and the count of `unchanged` from Step 3, and, when Step 4 posted, what `post` printed: `review_url` and the counts in `replies` (replies to threads) and `body` (replies in the review body). When its `recovered_from` is not null, add that error: the call failed but the review went out. Then finish.
+Report the IDs in `waived` from Step 1, the IDs in `undecided` that the last `preview` printed when Step 4 showed one, which got no reply and which the next run asks about again, `unverified` and the count of `unchanged` from Step 3, and, when Step 4 posted, what `post` printed: `review_url` and the counts in `replies` (replies to threads) and `body` (replies in the review body). When its `recovered_from` is not null, add that error: the call failed but the review went out. Then finish.
