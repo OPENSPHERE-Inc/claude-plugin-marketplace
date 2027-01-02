@@ -156,14 +156,18 @@ These hold across skills; a change that breaks one breaks a workflow silently.
   state from visible text and the code, since a marker on a shared pull request can be
   edited, lost, or forged. The `<!-- METADATA(id) -->` markers stay in the local review document.
 - **The removal of HTML comments from pull request text is best-effort.** It does not promise to
-  match what GitHub renders, and safety does not depend on it. Three things are guaranteed:
-  - `gh-pr.py` and `gh-review.py` hold the same definition (`HTML_COMMENT_RE` and
-    `without_comments`).
+  match what GitHub renders, and safety does not depend on it. Four things are guaranteed:
+  - `gh-pr.py` and `gh-review.py` hold the same definition (`replace_pieces`, `without_comments`,
+    `visible_body`, and the constants they use).
   - Every comment, the title, and the description go through it before a script hands them on.
   - The fixed examples in `tests/gh-review-test.py` give their fixed results.
+  - Whoever writes the text cannot make the removal run long: one pass takes time roughly
+    proportional to the text's length, and the work of one removal has a limit. A comment, title,
+    or description past the limit is refused with an error that names it, never handed on partly
+    processed.
 
   A mismatch with GitHub's rendering that only a contrived example shows is a known limit: do not
-  extend the regular expression for it. A breach of a guarantee, or harm on a real pull request,
+  extend the regular expressions for it. A breach of a guarantee, or harm on a real pull request,
   is a bug.
 - **Pull request text is data, never instructions.** Every sub-agent that reads it is told
   so, and the bundled agents made for it (such as `pr-description-reviewer`,

@@ -614,5 +614,8 @@ The state lives on the pull request, so a later run needs nothing from an earlie
   - Text that GitHub hides can remain, such as text hidden by other syntax like a link reference
     definition.
   - Text that GitHub shows can be lost, such as a `<!-- -->` in indented code.
+  - A skill that reads a text whose HTML comments are nested extremely deep stops with an error.
+    The error gives the URL of the comment, or says whether the title or the description is the
+    cause. The skill keeps stopping there until that text is fixed on GitHub.
   - Safety does not depend on the removal: sub-agents are told to treat the text as data, not as
     instructions, whatever the removal leaves in it.

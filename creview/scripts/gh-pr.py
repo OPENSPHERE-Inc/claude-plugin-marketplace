@@ -126,14 +126,23 @@ LINE_SEPARATORS = {ord(c): f"\\u{ord(c):04x}" for c in "\u2028\u2029\u0085"}
 # a line, which crosses blank lines and, never closed, runs to the end, or one opened mid-line and
 # closed before a blank line. A code span closes before a blank line or a list item. The scan goes
 # from the left, so of code and a comment, the one that starts first wins.
-HTML_COMMENT_RE = re.compile(
-    r"(?P<code>^ {0,3}(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?"
-    r"(?:^ {0,3}(?P=fence)[`~]*[ \t]*\r?$|\Z)"
-    r"|(?<![`\\])(?P<span>`+)(?!`)(?:(?!\n[ \t]*\r?\n|\n {0,3}[-+*][ \t]).)+?(?<!`)(?P=span)(?!`))"
+# PIECE_RE matches code or a comment whole, or only what opens a code span or a mid-line comment.
+PIECE_RE = re.compile(
+    r"(?P<fenced>^ {0,3}(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?"
+    r"(?:^ {0,3}(?P=fence)[`~]*[ \t]*\r?$|\Z))"
+    r"|(?<![`\\])(?P<span>`+)"
     r"|^ {0,3}<!--(?:-?>|.*?-->|.*\Z)"
-    r"|<!--(?:-?>|(?:(?!\n[ \t]*\r?\n).)*?-->)",
+    r"|<!---?>"
+    r"|(?P<open><!--)",
     re.S | re.M,
 )
+BACKTICKS_RE = re.compile(r"`+")
+SPAN_STOP_RE = re.compile(r"\n[ \t]*\r?\n|\n {0,3}[-+*][ \t]")
+BLANK_LINE_RE = re.compile(r"\n[ \t]*\r?\n")
+COMMENT_CLOSE_RE = re.compile(r"-->")
+# The most characters one removal reads, summed over its passes: whoever writes the text decides how
+# many passes it takes.
+MAX_REMOVAL_CHARS = 20 * 65536
 REVIEW_THREADS_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
@@ -333,17 +342,63 @@ def resolved_threads(host, repo, number):
     return states, False
 
 
-def without_comments(text):
-    """The text with HTML comments removed, including those the removal itself would form."""
+def replace_pieces(text, replace):
+    """The text with each piece of code and each HTML comment replaced by what
+    replace(piece, is_code) returns for it.
+    """
+    next_alike, seen, ahead = {}, {}, {}
+    for run in reversed(list(BACKTICKS_RE.finditer(text))):
+        next_alike[run.start()] = seen.get(run.group())
+        seen[run.group()] = run.start()
+
+    def following(pattern, pos):
+        # The positions asked for only grow, so a match found earlier that is still ahead is the
+        # next one, and each pattern reads the text once.
+        if ahead.get(pattern, -1) < pos:
+            m = pattern.search(text, pos)
+            ahead[pattern] = m.start() if m else len(text)
+        return ahead[pattern]
+
+    out, done, pos = [], 0, 0
     while True:
-        stripped = HTML_COMMENT_RE.sub(lambda m: m.group("code") or "", text)
+        m = PIECE_RE.search(text, pos)
+        if m is None:
+            return "".join(out) + text[done:]
+        pos = end = m.end()
+        if m.group("span"):
+            close = next_alike[m.start()]
+            if close is None or close > following(SPAN_STOP_RE, end):
+                continue
+            end = close + len(m.group("span"))
+        elif m.group("open"):
+            close = following(COMMENT_CLOSE_RE, end)
+            if close == len(text) or close > following(BLANK_LINE_RE, end):
+                continue
+            end = close + len("-->")
+        is_code = bool(m.group("fenced") or m.group("span"))
+        out += [text[done:m.start()], replace(text[m.start():end], is_code)]
+        done = pos = end
+
+
+def without_comments(text, source="the text"):
+    """The text with HTML comments removed, including those the removal itself would form. An error
+    over a text that nests them too deeply calls it by source.
+    """
+    read = 0
+    while True:
+        read += len(text)
+        if read > MAX_REMOVAL_CHARS:
+            raise Error(f"{source} has HTML comments nested too deeply to remove; "
+                        "remove them there and run this again")
+        stripped = replace_pieces(text, lambda piece, is_code: piece if is_code else "")
         if stripped == text:
             return text
         text = stripped
 
 
 def visible_body(comment):
-    return without_comments(comment.get("body") or "").strip()
+    source = comment.get("html_url") or f"the comment or review {comment.get('id')}"
+    return without_comments(comment.get("body") or "", source).strip()
 
 
 def all_comments(host, repo, number):
@@ -540,9 +595,10 @@ def cmd_fetch(pr_url, out_dir, *options):
         "merge_base": merge_base,
     })
     conversation = capped_conversation(comments)
+    title = without_comments(pr["title"] or "", "the pull request's title")
+    body = without_comments(pr["body"] or "", "the pull request's description")
     write_records(os.path.join(out_dir, "pr-context.jsonl"), [
-        {"type": "meta", "title": without_comments(pr["title"] or ""),
-         "body": clip(without_comments(pr["body"] or ""), BODY_CHARS),
+        {"type": "meta", "title": title, "body": clip(body, BODY_CHARS),
          "conversation_omitted": conversation["omitted"]},
         *({"type": "check", **check}
           for check in ci_checks(pr["statusCheckRollup"], host, job_repos)),
