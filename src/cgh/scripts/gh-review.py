@@ -117,14 +117,23 @@ BLOCK_START_RE = re.compile(r"#{1,6}(?:\s|$)|[-+*](?:\s|$)|>|`{3}|~{3}|<[A-Za-z/
 # a line, which crosses blank lines and, never closed, runs to the end, or one opened mid-line and
 # closed before a blank line. A code span closes before a blank line or a list item. The scan goes
 # from the left, so of code and a comment, the one that starts first wins.
-HTML_COMMENT_RE = re.compile(
-    r"(?P<code>^ {0,3}(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?"
-    r"(?:^ {0,3}(?P=fence)[`~]*[ \t]*\r?$|\Z)"
-    r"|(?<![`\\])(?P<span>`+)(?!`)(?:(?!\n[ \t]*\r?\n|\n {0,3}[-+*][ \t]).)+?(?<!`)(?P=span)(?!`))"
+# PIECE_RE matches code or a comment whole, or only what opens a code span or a mid-line comment.
+PIECE_RE = re.compile(
+    r"(?P<fenced>^ {0,3}(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?"
+    r"(?:^ {0,3}(?P=fence)[`~]*[ \t]*\r?$|\Z))"
+    r"|(?<![`\\])(?P<span>`+)"
     r"|^ {0,3}<!--(?:-?>|.*?-->|.*\Z)"
-    r"|<!--(?:-?>|(?:(?!\n[ \t]*\r?\n).)*?-->)",
+    r"|<!---?>"
+    r"|(?P<open><!--)",
     re.S | re.M,
 )
+BACKTICKS_RE = re.compile(r"`+")
+SPAN_STOP_RE = re.compile(r"\n[ \t]*\r?\n|\n {0,3}[-+*][ \t]")
+BLANK_LINE_RE = re.compile(r"\n[ \t]*\r?\n")
+COMMENT_CLOSE_RE = re.compile(r"-->")
+# The most characters one removal reads, summed over its passes: whoever writes the text decides how
+# many passes it takes.
+MAX_REMOVAL_CHARS = 20 * 65536
 PRIOR_VERIFIED = "✅ Verified — Verified at an earlier commit"
 POSTED_STATES = ("open", "declined", "verified", "withdrawn")
 # The states of a prior record of a draft; an undecided one was judged withdrawn, was not found
@@ -701,8 +710,10 @@ def labels_for(lang):
 
 def write_pr_body(tmp_dir, view):
     path = os.path.join(tmp_dir, "pr-body.jsonl")
-    write_json(path, {"title": without_comments(view.get("title") or ""),
-                      "body": without_comments(view.get("body") or "")})
+    write_json(path, {
+        "title": without_comments(view.get("title") or "", "the pull request's title"),
+        "body": without_comments(view.get("body") or "", "the pull request's description"),
+    })
     return path
 
 
@@ -849,17 +860,63 @@ def comment_author(comment):
     return (comment.get("user") or {}).get("login") or "ghost"
 
 
-def without_comments(text):
-    """The text with HTML comments removed, including those the removal itself would form."""
+def replace_pieces(text, replace):
+    """The text with each piece of code and each HTML comment replaced by what
+    replace(piece, is_code) returns for it.
+    """
+    next_alike, seen, ahead = {}, {}, {}
+    for run in reversed(list(BACKTICKS_RE.finditer(text))):
+        next_alike[run.start()] = seen.get(run.group())
+        seen[run.group()] = run.start()
+
+    def following(pattern, pos):
+        # The positions asked for only grow, so a match found earlier that is still ahead is the
+        # next one, and each pattern reads the text once.
+        if ahead.get(pattern, -1) < pos:
+            m = pattern.search(text, pos)
+            ahead[pattern] = m.start() if m else len(text)
+        return ahead[pattern]
+
+    out, done, pos = [], 0, 0
     while True:
-        stripped = HTML_COMMENT_RE.sub(lambda m: m.group("code") or "", text)
+        m = PIECE_RE.search(text, pos)
+        if m is None:
+            return "".join(out) + text[done:]
+        pos = end = m.end()
+        if m.group("span"):
+            close = next_alike[m.start()]
+            if close is None or close > following(SPAN_STOP_RE, end):
+                continue
+            end = close + len(m.group("span"))
+        elif m.group("open"):
+            close = following(COMMENT_CLOSE_RE, end)
+            if close == len(text) or close > following(BLANK_LINE_RE, end):
+                continue
+            end = close + len("-->")
+        is_code = bool(m.group("fenced") or m.group("span"))
+        out += [text[done:m.start()], replace(text[m.start():end], is_code)]
+        done = pos = end
+
+
+def without_comments(text, source="the text"):
+    """The text with HTML comments removed, including those the removal itself would form. An error
+    over a text that nests them too deeply calls it by source.
+    """
+    read = 0
+    while True:
+        read += len(text)
+        if read > MAX_REMOVAL_CHARS:
+            raise Error(f"{source} has HTML comments nested too deeply to remove; "
+                        "remove them there and run this again")
+        stripped = replace_pieces(text, lambda piece, is_code: piece if is_code else "")
         if stripped == text:
             return text
         text = stripped
 
 
 def visible_body(comment):
-    return without_comments(comment.get("body") or "").strip()
+    source = comment.get("html_url") or f"the comment or review {comment.get('id')}"
+    return without_comments(comment.get("body") or "", source).strip()
 
 
 def comment_time(entry):
@@ -1031,7 +1088,7 @@ def without_code(text):
     """The visible text with a placeholder for each piece of code."""
     # Only code still matches in visible text; the placeholder keeps what follows a code span off
     # the start of a line.
-    return HTML_COMMENT_RE.sub("`", without_comments(text).strip())
+    return replace_pieces(without_comments(text).strip(), lambda piece, is_code: "`")
 
 
 def is_gate_review(review):
@@ -2761,7 +2818,7 @@ def masked_code(visible):
     and leaves no line start inside code.
     """
     # Only code still matches in visible text.
-    return HTML_COMMENT_RE.sub(lambda m: "`" * len(m.group(0)), visible)
+    return replace_pieces(visible, lambda piece, is_code: "`" * len(piece))
 
 
 def quote_line(text):

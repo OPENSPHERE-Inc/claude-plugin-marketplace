@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -5109,7 +5110,12 @@ class CommentsContext(Base):
         self.assertEqual(data["review_comments"][0]["body"], "d")
 
 
-class CommentRemoval(unittest.TestCase):
+def nested(layers):
+    """A comment that each pass of the removal strips of one layer, forming the next, after "a "."""
+    return "a " + "<!-" * layers + "<!-- x -->" + "- x -->" * layers
+
+
+class CommentRemoval(Base):
     """The HTML comment removal that gh-review.py and creview's gh-pr.py define alike."""
 
     # (text, what the removal leaves of it, or None when that is the whole text)
@@ -5135,24 +5141,124 @@ class CommentRemoval(unittest.TestCase):
         ("text <!-- a\nb --> tail", "text  tail"),
         ("Shown <!<!-- x -->-- formed --> too", "Shown  too"),
         ("- x `a \\`b\\` c` d\n- only `<!-- V -->` here", None),
+        ("a <!-- open\n\nb <!-- c --> d", "a <!-- open\n\nb  d"),
+        ("`a\n\nb` <!-- x --> `c", None),
+        ("``a ` <!-- x --> ` b`` <!-- y --> c", "``a ` <!-- x --> ` b``  c"),
     )
+    DEFINITIONS = ("PIECE_RE", "BACKTICKS_RE", "SPAN_STOP_RE", "BLANK_LINE_RE", "COMMENT_CLOSE_RE",
+                   "MAX_REMOVAL_CHARS", "replace_pieces", "without_comments", "visible_body")
+    # The longest text GitHub takes.
+    GITHUB_LIMIT = 65536
+    TOO_DEEP = nested(600)
 
     def setUp(self):
+        super().setUp()
         self.scripts = {"gh-review.py": mod,
                         "gh-pr.py": load_script("gh_pr", ("creview", "scripts", "gh-pr.py"))}
 
     def test_both_scripts_define_the_same_removal(self):
+        def definition(script, name):
+            value = getattr(script, name)
+            if isinstance(value, re.Pattern):
+                return value.pattern, value.flags
+            return inspect.getsource(value) if callable(value) else value
+
         review, pr = self.scripts.values()
-        self.assertEqual(pr.HTML_COMMENT_RE.pattern, review.HTML_COMMENT_RE.pattern)
-        self.assertEqual(pr.HTML_COMMENT_RE.flags, review.HTML_COMMENT_RE.flags)
-        self.assertEqual(inspect.getsource(pr.without_comments),
-                         inspect.getsource(review.without_comments))
+        for name in self.DEFINITIONS:
+            with self.subTest(name=name):
+                self.assertEqual(definition(pr, name), definition(review, name))
 
     def test_the_examples_have_their_fixed_results(self):
         for name, script in self.scripts.items():
             for text, left in self.EXAMPLES:
                 with self.subTest(script=name, text=text):
                     self.assertEqual(script.without_comments(text).strip(), left or text)
+
+    def assert_within(self, seconds, function, text):
+        """What the function returns for the text, which it must do within the seconds."""
+        self.assertLessEqual(len(text), self.GITHUB_LIMIT)
+        start = time.perf_counter()
+        result = function(text)
+        self.assertLess(time.perf_counter() - start, seconds)
+        return result
+
+    def assert_names_the_source(self, script, source, function, *args):
+        with self.assertRaises(script.Error) as refused:
+            function(*args)
+        self.assertTrue(str(refused.exception).startswith(f"{source} has HTML comments nested too"),
+                        refused.exception)
+        self.assertNotIn("<!-", str(refused.exception))
+
+    def test_a_short_text_may_nest_hundreds_of_layers(self):
+        for name, script in self.scripts.items():
+            with self.subTest(script=name):
+                self.assertEqual(script.without_comments(nested(300)).strip(), "a")
+
+    def test_the_longest_text_takes_little_time_with_both_costs_combined(self):
+        opens = "\n\n" + "a <!--" * 10800
+        for name, script in self.scripts.items():
+            with self.subTest(script=name):
+                left = self.assert_within(10, script.without_comments, nested(18) + opens)
+                self.assertEqual(left, "a " + opens)
+
+    def test_many_runs_of_backticks_take_little_time(self):
+        runs = " ".join("a" + "`" * n for n in range(1, 350))
+        for name, script in self.scripts.items():
+            with self.subTest(script=name):
+                left = self.assert_within(2, script.without_comments, f"{nested(18)}\n\n{runs}")
+                self.assertEqual(left, f"a \n\n{runs}")
+
+    def test_masking_code_takes_little_time(self):
+        text = "a <!--" * 10900
+        for function in (mod.without_code, mod.masked_code):
+            with self.subTest(function=function.__name__):
+                self.assertEqual(self.assert_within(2, function, text), text)
+
+    def test_a_text_past_the_limit_is_refused(self):
+        text = nested(6500)
+        self.assertLessEqual(len(text), self.GITHUB_LIMIT)
+        for name, script in self.scripts.items():
+            with self.subTest(script=name):
+                self.assert_names_the_source(script, "the text", script.without_comments, text)
+
+    def test_the_error_names_the_comment(self):
+        url = f"{URL}#issuecomment-8"
+        for name, script in self.scripts.items():
+            for comment, source in (({"id": 8, "html_url": url}, url),
+                                    ({"id": 8}, "the comment or review 8")):
+                with self.subTest(script=name, source=source):
+                    self.assert_names_the_source(script, source, script.visible_body,
+                                                 {**comment, "body": self.TOO_DEEP})
+
+    def test_comments_names_what_it_cannot_read(self):
+        url = f"{URL}#issuecomment-8"
+        gh = self.fake()
+        gh.issue_comments = [{"id": 8, "html_url": url, "user": {"login": "r"},
+                              "body": self.TOO_DEEP}]
+        self.assert_names_the_source(mod, url, mod.cmd_comments, URL, self.dir)
+        for field, source in (("title", "the pull request's title"),
+                              ("body", "the pull request's description")):
+            with self.subTest(field=field):
+                gh = self.fake()
+                gh.view["data"]["repository"]["pullRequest"][field] = self.TOO_DEEP
+                self.assert_names_the_source(mod, source, mod.cmd_comments, URL, self.dir)
+
+    def test_fetch_names_the_title_or_the_description(self):
+        pr = self.scripts["gh-pr.py"]
+        comments = {"issue_comments": [], "reviews": [], "review_comments": [], "omitted": False,
+                    "thread_states_complete": True}
+        compare = json.dumps({"merge_base_commit": {"sha": BASE}})
+        for field, source in (("title", "the pull request's title"),
+                              ("body", "the pull request's description")):
+            view_answer = {"headRefOid": HEAD, "baseRefOid": BASE, "title": "t", "body": "b",
+                           "statusCheckRollup": [], field: self.TOO_DEEP}
+            with self.subTest(field=field), \
+                    mock.patch.object(pr, "view_pr", return_value=(
+                        "github.com", "acme/app", 7, URL, view_answer)), \
+                    mock.patch.object(pr, "run", side_effect=lambda cmd, **_: (
+                        compare if cmd[0] == "gh" else "")), \
+                    mock.patch.object(pr, "all_comments", return_value=comments):
+                self.assert_names_the_source(pr, source, pr.cmd_fetch, URL, self.dir)
 
 
 class RedesignJudgment(PriorBase):
