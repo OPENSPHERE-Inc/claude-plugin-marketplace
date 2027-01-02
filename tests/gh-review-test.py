@@ -1376,20 +1376,6 @@ class PriorBase(Base):
         result = mod.cmd_prior(URL, self.dir, kind, doc, trust)
         return result, load(os.path.join(self.dir, "prior.jsonl")), doc
 
-    @staticmethod
-    def findings_body(lang, outside):
-        """The body of a /cgh:review review as it goes out, with a finding outside the diff when
-        `outside` is set.
-        """
-        found = [{"id": "M-8", "severity": "Major", "location": "src/a.py:20", "text": "t",
-                  "categories": "", "recommendation": []},
-                 {"id": "mi-9", "severity": "Minor", "location": "PR", "text": "t",
-                  "categories": "", "recommendation": []}]
-        draft = {"lang": lang, "head_sha": HEAD, "findings": found, "prior": []}
-        plan = {"verdict": None, "label": None, "post_label": None, "conflict": False,
-                "selected": found}
-        return mod.review_body(draft, plan, found[1:] if outside else [], True)
-
     def local(self, gh, at="head"):
         gh.git = {"rev-parse": HEAD + "\n" if at == "head" else "e" * 40 + "\n",
                   "status": "", "merge-base": "", "branch": "feature\n"}
@@ -1752,7 +1738,7 @@ class Prior(PriorBase):
                         comment = {"id": 5, "pull_request_review_id": 1, "body": block}
                         self.assertEqual(mod.blocking_marks([gate], [comment]),
                                          {"mi-1": blocking})
-                for state in ("open", "verified", "waived"):
+                for state in ("open", "verified", "undecided", "waived"):
                     draft = {"lang": lang, "head_sha": HEAD, "findings": [], "prior": [
                         {"id": "M-1", "state": state, "blocking": blocking, "checked": True,
                          "note": "n", "target": None}]}
@@ -3359,7 +3345,7 @@ class PostedContext(PriorBase):
         self.assertEqual(set(batches[0]["items"][0]),
                          {"key", "earlier_ids", "location", "text", "replies", "review_opening"})
         items = load(os.path.join(result["directory"], "items.jsonl"))["items"]
-        self.assertFalse(items[0]["backed"])
+        self.assertEqual(items[0]["holder"], "review:1")
 
     def test_a_batch_holds_one_comment_a_line(self):
         gh = self.finding()
@@ -3462,42 +3448,47 @@ class PostedContext(PriorBase):
         self.assertEqual(result["open"], ["M-1"])
         self.assertEqual(mod.parse_document(doc)[1][0]["metadata"], {})
 
-    def test_a_withdrawn_finding_reaches_the_waived_document(self):
+    WAIVED = "➖ **Major M-1**: Waived by the reviewer at abc1234567."
+
+    def test_a_waived_finding_reaches_the_waived_document(self):
         gh = self.finding()
-        self.reply(gh, "Fine as it is, dropping this.")
+        self.reply(gh, self.WAIVED)
         self.posted(gh, fid="M-2", review_id=2, comment_id=6)
         result, prior, _ = self.prior(states={"M-1": {"state": "withdrawn"}})
-        self.assertEqual((result["open"], result["waived"], result["demoted"]),
+        self.assertEqual((result["open"], result["waived"], result["withdrawn"]),
                          (["M-2"], ["M-1"], []))
         self.assertEqual([f["id"] for f in prior["findings"]], ["M-2"])
         text = read_text(result["waived_document"])
-        self.assertIn("M-1", text)
+        self.assertIn("# Waived Findings\n\nThe viewer waived these findings of pull request #7 in "
+                      "an earlier result; the code was not checked.\n\n## M-1 — `src/a.py:10`\n",
+                      text)
         self.assertIn("text @bob", text)
         self.assertNotIn("M-2", text)
-        self.assertNotIn("accepted", text)
-        self.assertIn("judged withdrawn", text)
+        self.assertNotIn("withdrawn", text)
 
-    def test_a_withdrawn_finding_is_recorded_with_its_reason(self):
+    def test_a_waived_finding_is_recorded_with_its_reason(self):
         gh = self.finding()
-        self.reply(gh, "Fine as it is, dropping this.")
+        self.reply(gh, self.WAIVED)
         self.posted(gh, fid="M-2", review_id=2, comment_id=6)
         state = {"state": "withdrawn", "reason": "me: dropping this", "location": "a<!--.py:1"}
         result, prior, doc = self.prior(states={"M-1": state})
-        self.assertIn("me: dropping this", read_text(result["waived_document"]))
+        self.assertIn("Basis: me: dropping this", read_text(result["waived_document"]))
         self.assertNotIn("<!--", read_text(result["waived_document"]))
         self.assertEqual(os.path.dirname(result["waived_document"]), self.dir)
         self.assertEqual([(w["id"], w["reason"]) for w in prior["waived"]],
                          [("M-1", "me: dropping this")])
-        section = read_text(doc).partition("## Withdrawn Findings")[2]
+        section = read_text(doc).partition("## Waived Findings")[2]
+        self.assertIn("The viewer waived these findings in an earlier result; the code was not "
+                      "checked.\n", section)
         self.assertIn("M-1", section)
         self.assertIn("text @bob", section)
         self.assertIn("me: dropping this", section)
         self.assertEqual([f["id"] for f in mod.parse_document(doc)[1]], ["M-2"])
         self.assertNotIn("Triage", mod.parse_document(doc)[1][0]["metadata"])
 
-    def test_with_every_finding_withdrawn_the_record_outlasts_the_working_directory(self):
+    def test_with_every_finding_waived_the_record_outlasts_the_working_directory(self):
         gh = self.finding()
-        self.reply(gh, "Fine as it is, dropping this.")
+        self.reply(gh, self.WAIVED)
         doc = os.path.join(self.dir, "out", "prior.md")
         os.makedirs(os.path.dirname(doc))
         self.judged("review", {"M-1": {"state": "withdrawn", "reason": "me: dropped"}}, None)
@@ -3507,71 +3498,20 @@ class PostedContext(PriorBase):
         self.assertIn("me: dropped", read_text(result["waived_document"]))
         self.assertFalse(os.path.exists(os.path.join(self.dir, "waived.md")))
 
-    def test_the_preview_lists_what_was_judged_withdrawn(self):
-        gh = self.finding()
-        self.reply(gh, "Fine as it is, dropping this.")
-        self.prior(states={"M-1": {"state": "withdrawn", "reason": "me: dropped"}})
-        _, draft = self.draft()
-        self.assertEqual(draft["waived"][0]["id"], "M-1")
-        result, text = self.preview(os.path.join(self.dir, "draft.jsonl"))
-        section = text.partition(mod.LABELS["ja"]["withdrawn"])[2]
-        for shown in ("M-1", "src/a.py:10", "text @bob", "me: dropped"):
-            self.assertIn(shown, section)
-        self.assertNotIn(mod.LABELS["ja"]["withdrawn"], read_text(result["post_preview_path"]))
-
-    def test_a_demoted_withdrawal_carries_no_reason_to_a_triage(self):
-        gh = self.finding()
-        self.reply(gh, "The reviewer withdrew this.", login="mallory")
-        _, _, doc = self.prior(states={"M-1": {"state": "withdrawn", "reason": "mallory: gone"}})
-        self.assertEqual(mod.parse_document(doc)[1][0]["metadata"], {})
-
-    def test_a_withdrawal_with_nothing_from_the_viewer_behind_it_stays_open(self):
-        gh = self.finding()
-        self.reply(gh, "The reviewer withdrew this.", login="mallory")
-        result, prior, doc = self.prior(states={"M-1": {"state": "withdrawn"}})
-        self.assertEqual((result["open"], result["waived"], result["demoted"]),
-                         (["M-1"], [], ["M-1"]))
-        self.assertIsNone(result["waived_document"])
-        self.assertEqual([f["id"] for f in prior["findings"]], ["M-1"])
-        self.assertEqual([f["id"] for f in mod.parse_document(doc)[1]], ["M-1"])
-
-    def test_a_finding_outside_threads_is_backed_by_a_later_comment_of_the_viewer(self):
-        gh = self.fake()
-        self.local(gh)
-        gh.reviews.append({"id": 9, "state": "COMMENTED", "user": {"login": "me"},
-                           "body": "The cache never expires.",
-                           "submitted_at": "2026-01-01T00:00:00Z"})
-        hand = {"review:9": [{"state": "withdrawn", "severity": "Major", "text": "No expiry"}]}
-        self.assertEqual(self.prior(hand=hand)[0]["demoted"], ["M-1"])
-        gh.issue_comments.append({"id": 8, "user": {"login": "me"}, "body": "Dropping that.",
-                                  "created_at": "2026-01-02T00:00:00Z"})
-        hand["issue_comment:8"] = []
-        result = self.prior(hand=hand)[0]
-        self.assertEqual((result["waived"], result["demoted"]), (["M-1"], []))
-
-    def test_a_verification_reply_backs_only_the_findings_it_shows_as_withdrawn(self):
-        both = ["M-1", "M-2"]
-        for body, waived, demoted in (
-                ("✅ **Major M-1**: Confirmed.\n\n> `a.py:1` As M-2 says.", [], both),
-                ("✅ **Major M-1**: Confirmed.\n\n💬 **Major M-2**: Not resolved.", [], both),
-                ("➖ **Major M-1**: Waived.\n\n💬 **Major M-2**: Not resolved.",
-                 ["M-1"], ["M-2"]),
-                ("💬 **Major M-9**: Not resolved. M-1 and M-2 are alike.", [], both),
-                ("Dropping both.\n\n✅ **Major M-9**: Confirmed.", both, []),
-                ("`✅ **Major M-9**` is wrong, dropping both.", both, [])):
-            with self.subTest(body=body):
-                gh = self.fake()
-                self.local(gh)
-                gh.reviews.append({"id": 9, "state": "COMMENTED", "user": {"login": "me"},
-                                   "body": "Two problems.",
-                                   "submitted_at": "2026-01-01T00:00:00Z"})
-                self.add_ids("review:9", *both)
-                gh.issue_comments.append({"id": 8, "user": {"login": "me"}, "body": body,
-                                          "created_at": "2026-01-02T00:00:00Z"})
-                result = self.prior(states={fid: {"state": "withdrawn"} for fid in both},
-                                    hand={"issue_comment:8": []})[0]
-                self.assertEqual((result["waived"], result["demoted"], result["open"]),
-                                 (waived, demoted, demoted))
+    def test_the_preview_lists_what_was_waived_earlier(self):
+        for lang, heading in (("en", "## Waived in an earlier run, code not checked\n"),
+                              ("ja", "## 以前の実行で取り下げ済みの指摘（コードは未確認）\n")):
+            with self.subTest(lang=lang):
+                gh = self.finding()
+                self.reply(gh, self.WAIVED)
+                self.prior(states={"M-1": {"state": "withdrawn", "reason": "me: dropped"}})
+                _, draft = self.draft(lang=lang)
+                self.assertEqual(draft["waived"][0]["id"], "M-1")
+                result, text = self.preview(os.path.join(self.dir, "draft.jsonl"))
+                section = text.partition(heading)[2]
+                for shown in ("M-1", "src/a.py:10", "text @bob", "me: dropped"):
+                    self.assertIn(shown, section)
+                self.assertNotIn(heading, read_text(result["post_preview_path"]))
 
     def gate_review(self, gh, n, lang, states, overview=""):
         """A gate review of the viewer, as it goes out, with the earlier findings in `states`."""
@@ -3585,68 +3525,12 @@ class PostedContext(PriorBase):
                            "body": mod.review_body(draft, plan, [], True),
                            "submitted_at": f"2026-01-0{n}T00:00:00Z"})
 
-    def test_a_later_gate_review_backs_only_the_findings_it_shows_as_waived(self):
-        both = ["M-1", "M-2"]
-        for lang in mod.LABELS:
-            for overview in ("", "M-1 and M-2 were raised earlier."):
-                with self.subTest(lang=lang, overview=overview):
-                    gh = self.fake()
-                    self.local(gh)
-                    self.gate_review(gh, 1, lang, {}, "Two problems.")
-                    self.add_ids("review:11", *both)
-                    self.gate_review(gh, 2, lang, {"M-1": "waived", "M-2": "open"}, overview)
-                    self.gate_review(gh, 3, lang, {"M-2": "open"}, overview)
-                    result = self.prior("gate", {fid: {"state": "withdrawn"} for fid in both})[0]
-                    self.assertEqual((result["waived"], result["demoted"], result["open"]),
-                                     (["M-1"], ["M-2"], ["M-2"]))
-
-    def test_a_later_review_with_findings_does_not_back_what_someone_else_wrote(self):
-        for kind in ("review", "gate"):
-            for lang in mod.LABELS:
-                for outside in (False, True):
-                    with self.subTest(kind=kind, lang=lang, outside=outside):
-                        gh = self.finding()
-                        self.reply(gh, "Let us drop this one.", login="rev", stamp="02")
-                        gh.reviews.append({
-                            "id": 13, "state": "COMMENTED", "user": {"login": "me"},
-                            "body": self.findings_body(lang, outside),
-                            "submitted_at": "2026-01-03T00:00:00Z"})
-                        result = self.prior(kind, {"M-1": {"state": "withdrawn"}})[0]
-                        self.assertEqual((result["waived"], result["demoted"], result["open"]),
-                                         ([], ["M-1"], ["M-1"]))
-
-    def test_a_result_that_shows_no_withdrawal_does_not_back_what_someone_else_wrote(self):
-        def rerun(gh):
-            self.gate_review(gh, 3, "en", {"M-1": "open"})
-
-        def verified(gh):
-            self.gate_review(gh, 3, "en", {"M-1": "verified"})
-
-        def replied(gh):
-            self.reply(gh, "💬 **Major M-1**: Not resolved.", stamp="03")
-
-        for post in (rerun, verified, replied):
-            with self.subTest(post=post.__name__):
-                gh = self.finding()
-                self.reply(gh, "Let us drop this one.", login="rev", stamp="02")
-                post(gh)
-                result = self.prior("gate", {"M-1": {"state": "withdrawn"}})[0]
-                self.assertEqual((result["waived"], result["demoted"], result["open"]),
-                                 ([], ["M-1"], ["M-1"]))
-
     def test_a_reply_a_gate_review_holds_is_no_item_even_without_its_first_comment(self):
         gh = self.fake()
         self.local(gh)
         self.gate_review(gh, 2, "en", {"M-1": "open"})
         self.reply(gh, "💬 **Major M-1**: Not resolved.", comment_id=70, review_id=12)
         self.assertEqual([i["key"] for i in self.collect("gate")[1][0]["items"]], ["review:12"])
-
-    def test_a_reply_a_gate_review_holds_backs_no_withdrawal_whatever_it_says(self):
-        gh = self.finding()
-        self.gate_review(gh, 2, "en", {"M-1": "open"})
-        self.reply(gh, "Let us drop this one.", review_id=12, stamp="02")
-        result = self.prior("gate", {"M-1": {"state": "withdrawn"}})[0]
-        self.assertEqual((result["waived"], result["demoted"]), ([], ["M-1"]))
 
     def test_the_context_reaches_the_finding_text_as_a_single_neutral_line(self):
         self.finding()
@@ -3981,8 +3865,6 @@ class PostedContext(PriorBase):
         self.assertEqual((item["thread_root"]["author"], item["thread_root"]["text"]),
                          ("rev", "It leaks."))
         self.assertEqual(item["replies"], [])
-        items = load(os.path.join(self.dir, "posted", "items.jsonl"))["items"]
-        self.assertFalse(items[0]["backed"])
 
     def test_a_reply_in_a_thread_of_another_author_is_an_item(self):
         gh = self.fake()
@@ -4248,241 +4130,591 @@ class PostedContext(PriorBase):
         self.assertEqual(replies[0]["verified"], ["M-1"])
 
 
-class Backing(PriorBase):
-    ROOT = 5
+class WithdrawalBase(PriorBase):
+    """An earlier finding, M-1 in thread 5 unless a test says otherwise, judged withdrawn."""
+
+    BASIS = "me: dropping this"
+    WITHDRAWN = {"state": "withdrawn", "reason": BASIS}
+    OPEN = "💬 Feedback — still broken"
+    FIXED = "✅ Verified — [as-recommended] done"
 
     @staticmethod
     def day(n):
         return f"2026-01-0{n}T00:00:00Z"
 
-    def inline_item(self, body="Finding."):
+    def raised(self, blocking=True):
         gh = self.fake()
-        gh.reviews = [{"id": 1, "state": "COMMENTED", "user": {"login": "me"},
-                       "body": "", "submitted_at": self.day(2)}]
-        gh.review_comments = [{"id": self.ROOT, "user": {"login": "me"},
-                               "pull_request_review_id": 1, "path": "a", "line": 1,
-                               "body": body, "created_at": self.day(2)}]
+        self.local(gh)
+        self.posted(gh, blocking=blocking)
+        gh.threads = [(False, 5)]
         return gh
 
-    def backed(self):
-        result = mod.cmd_collect(URL, self.dir, "review")
-        items = load(os.path.join(result["directory"], "items.jsonl"))["items"]
-        return {item["key"]: item["backed"] for item in items}
-
-    def thread_item_backed(self):
-        return self.backed()[f"thread:{self.ROOT}"]
-
-    def thread_item_backing(self):
-        result = mod.cmd_collect(URL, self.dir, "review")
-        items = load(os.path.join(result["directory"], "items.jsonl"))["items"]
-        item = {i["key"]: i for i in items}[f"thread:{self.ROOT}"]
-        return item["backed"], item["backed_ids"]
-
-    def thread_reply(self, gh, n, body):
-        gh.review_comments.append({"id": 100 + n, "user": {"login": "me"},
-                                   "in_reply_to_id": self.ROOT, "path": "a", "line": 1,
-                                   "body": body, "created_at": self.day(n)})
-
-    def issue_comment(self, gh, n, login="me", body="Dropping that."):
-        gh.issue_comments.append({"id": 100 + n, "user": {"login": login}, "body": body,
+    def comment(self, gh, n, body, login="me"):
+        gh.issue_comments.append({"id": 200 + n, "user": {"login": login}, "body": body,
                                   "created_at": self.day(n)})
 
-    def review(self, gh, n, login="me", body="Dropping that.", state="COMMENTED"):
-        gh.reviews.append({"id": 100 + n, "state": state, "user": {"login": login}, "body": body,
+    def review(self, gh, n, body, login="me", state="COMMENTED"):
+        gh.reviews.append({"id": 200 + n, "user": {"login": login}, "body": body, "state": state,
                            "submitted_at": self.day(n)})
 
-    def test_nothing_else_from_the_viewer_backs_nothing(self):
-        self.inline_item()
-        self.assertFalse(self.thread_item_backed())
+    def thread_reply(self, gh, n, body, login="me", state="COMMENTED"):
+        """A reply in thread 5, in a review of its own."""
+        self.review(gh, n, "", login, state)
+        gh.review_comments.append({
+            "id": 200 + n, "user": {"login": login}, "pull_request_review_id": 200 + n,
+            "path": "src/a.py", "line": 10, "in_reply_to_id": 5, "body": body,
+            "created_at": self.day(n)})
 
-    def test_an_own_reply_in_the_thread_backs_it(self):
-        gh = self.inline_item()
-        gh.review_comments.append({"id": 6, "user": {"login": "me"}, "in_reply_to_id": self.ROOT,
-                                   "path": "a", "line": 1, "body": "ok", "created_at": self.day(3)})
-        self.assertTrue(self.thread_item_backed())
+    @staticmethod
+    def gate_body(lang="en", overview="", **states):
+        """The body of a gate review as it goes out, with the state of each earlier finding."""
+        draft = {"lang": lang, "head_sha": HEAD, "url": URL, "findings": [], "overview": overview,
+                 "prior": [{"id": fid.replace("_", "-"), "state": state, "blocking": True,
+                            "checked": True, "note": "", "target": {"kind": "thread", "id": 5}}
+                           for fid, state in states.items()]}
+        plan = {"verdict": "BLOCK", "label": "BLOCK", "post_label": "BLOCK", "conflict": False,
+                "selected": []}
+        return mod.review_body(draft, plan, [], True)
 
-    def test_a_reply_of_someone_else_does_not(self):
-        gh = self.inline_item()
-        gh.review_comments.append({"id": 6, "user": {"login": "rev"}, "in_reply_to_id": self.ROOT,
-                                   "path": "a", "line": 1, "body": "ok", "created_at": self.day(3)})
-        self.assertFalse(self.thread_item_backed())
+    @staticmethod
+    def verify(doc, **results):
+        """Puts the results of a verification in the document, by ID."""
+        text = read_text(doc)
+        for fid, result in results.items():
+            end = f"<!-- /METADATA({fid.replace('_', '-')}) -->"
+            assert end in text, fid
+            text = text.replace(end, f"- **Verification:** {result}\n{end}")
+        with open(doc, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
 
-    def test_a_later_own_issue_comment_backs_it(self):
-        gh = self.inline_item()
-        self.issue_comment(gh, 3)
-        self.assertTrue(self.thread_item_backed())
+    def gate_run(self, result=OPEN, lang="en", comment_lang=None):
+        """A gate draft of this run, which raises nothing new, with M-1 judged withdrawn and the
+        verification of it, none when `result` is None.
+        """
+        found, _, doc = self.prior("gate", {"M-1": self.WITHDRAWN})
+        if result:
+            self.verify(doc, M_1=result)
+        with open(self.doc, "w", encoding="utf-8") as f:
+            f.write(prior_doc_text([]))
+        drafted, draft = self.draft("gate", lang, doc)
+        draft["comment_lang"] = comment_lang or lang
+        return found, drafted, self.save(draft)
 
-    def test_an_earlier_or_same_time_own_issue_comment_does_not(self):
-        for n in (1, 2):
-            gh = self.inline_item()
-            self.issue_comment(gh, n)
-            self.assertFalse(self.thread_item_backed(), n)
+    def decide(self, path, state):
+        draft = load(path)
+        draft["prior"][0]["state"] = state
+        return self.save(draft)
 
-    def test_only_a_later_verification_reply_adds_the_ids_it_shows_as_withdrawn(self):
-        gh = self.inline_item()
-        for n, body in ((1, "➖ **Major M-1**: Waived."),
-                        (3, "💬 **Major M-3**: Not resolved.\n\n✅ **Minor mi-2**: Confirmed.\n\n"
-                            "➖ **Major M-4**: Waived.")):
-            self.issue_comment(gh, n, body=body)
-        self.assertEqual(self.thread_item_backing(), (False, ["M-4"]))
 
-    def test_a_verification_reply_in_the_thread_adds_only_the_ids_it_shows_as_withdrawn(self):
-        for body, ids in (("💬 **Major M-1**: Not resolved.", []),
-                          ("✅ **Major M-1**: Confirmed.", []),
-                          ("➖ **Major M-1**: Waived.\n\n💬 **Major M-2**: Not resolved.", ["M-1"]),
-                          ("➖\ufe0f **M-1**: Waived.", ["M-1"]),
-                          ("💬 **M-2**: Not resolved.\n\n> ➖ **M-1**: Waived.", []),
-                          ("💬 **M-2**: Not resolved.\n\n```\n➖ **M-1**: Waived.\n```", [])):
-            with self.subTest(body=body):
-                gh = self.inline_item()
-                self.thread_reply(gh, 3, body)
-                self.assertEqual(self.thread_item_backing(), (False, ids))
-                self.thread_reply(gh, 4, "Dropping that.")
-                self.assertEqual(self.thread_item_backing(), (True, ids))
+class WaivedIds(WithdrawalBase):
+    """Which findings the results the viewer posted show as waived."""
 
-    def test_an_own_reply_in_the_thread_with_nothing_visible_does_not(self):
-        gh = self.inline_item()
-        self.thread_reply(gh, 3, "<!-- cgh:waived M-1 -->")
-        self.assertEqual(self.thread_item_backing(), (False, []))
+    def waived(self):
+        result = mod.cmd_collect(URL, self.dir, "gate")
+        return load(os.path.join(result["directory"], "items.jsonl"))["waived_ids"]
 
-    def test_a_later_review_body_that_gives_results_backs_only_the_ids_it_shows_as_withdrawn(self):
-        for opening in (*mod.GATE_HEADINGS, "- 💬 **M-2** · blocking:"):
-            with self.subTest(opening=opening):
-                gh = self.inline_item()
-                self.review(gh, 3, body=f"{opening} x")
-                self.assertEqual(self.thread_item_backing(), (False, []))
-                self.review(gh, 4, body=f"{opening} x\n\n- ➖ **M-1** · blocking: x")
-                self.assertEqual(self.thread_item_backing(), (False, ["M-1"]))
+    def results(self, lang="en"):
+        """Each way a run posts that M-1 is waived: how it is posted and the text."""
+        line = f"➖ **Major M-1**: {mod.LABELS[lang]['waived_result'].format(sha='abc1234567')}"
+        return ((self.review, self.gate_body(lang, M_1="waived")), (self.thread_reply, line),
+                (self.review, f"✅ **Major M-9**: x\n\n{line}\n\n> `a.py:1` text"),
+                (self.comment, line))
 
-    def test_the_body_of_posted_results_backs_only_the_ids_it_shows_as_withdrawn(self):
-        gh = self.inline_item()
-        labels = mod.labels_for("en")
-        for n, (fid, verified) in enumerate((("M-1", True), ("M-2", False)), 3):
-            self.review(gh, n, body=mod.result_of(fid, verified, "", labels, "abc1234")["text"])
-        self.assertEqual(self.thread_item_backing(), (False, []))
-        self.review(gh, 5, body="✅ **Major M-1**: Confirmed.\n\n➖ **Major M-4**: Waived.")
-        self.assertEqual(self.thread_item_backing(), (False, ["M-4"]))
-
-    def test_the_body_of_posted_answers_is_read_as_an_issue_comment_of_the_same_text(self):
-        for body in ("**Major M-1**: Not making this change.",
-                     "@rev **Major M-1**: Fixed in abc1234.\n\n@pal **Minor mi-2**: Fixed."):
-            with self.subTest(body=body):
-                read = []
-                for post in (self.issue_comment, self.review):
-                    gh = self.inline_item()
-                    post(gh, 3, body=body)
-                    read.append(self.thread_item_backing())
-                self.assertEqual(read, [(True, []), (True, [])])
-
-    def test_a_review_of_thread_replies_alone_is_no_item_and_backs_nothing_outside_them(self):
-        gh = self.inline_item()
-        self.review(gh, 3, body="")
-        gh.review_comments.append({"id": 6, "user": {"login": "me"}, "in_reply_to_id": 99,
-                                   "pull_request_review_id": 103, "path": "a", "line": 1,
-                                   "body": "✅ **Major M-1**: Confirmed.",
-                                   "created_at": self.day(3)})
-        backed = self.backed()
-        self.assertNotIn("review:103", backed)
-        self.assertFalse(backed[f"thread:{self.ROOT}"])
-
-    def test_only_a_review_body_is_a_gate_review(self):
-        for heading in mod.GATE_HEADINGS:
-            for post in (self.issue_comment, self.thread_reply):
-                with self.subTest(heading=heading, post=post.__name__):
-                    gh = self.inline_item()
-                    post(gh, 3, body=f"{heading} BLOCK")
-                    self.assertEqual(self.thread_item_backing(), (True, []))
-
-    def test_the_body_of_a_review_with_findings_backs_nothing(self):
+    def test_a_waived_result_is_read_wherever_a_run_posts_it(self):
         for lang in mod.LABELS:
-            for outside in (False, True):
-                body = self.findings_body(lang, outside)
-                for shown in (body, f"<!-- x -->\n{body}", body.replace("\n", "\r\n")):
-                    with self.subTest(body=shown):
-                        gh = self.inline_item()
-                        self.review(gh, 3, body=shown)
-                        self.assertEqual(self.thread_item_backing(), (False, []))
-                        self.review(gh, 4)
-                        self.assertEqual(self.thread_item_backing(), (True, []))
+            for post, body in self.results(lang):
+                with self.subTest(post=post.__name__, body=body):
+                    gh = self.raised()
+                    self.assertEqual(self.waived(), [])
+                    post(gh, 3, body)
+                    self.assertEqual(self.waived(), ["M-1"])
 
-    def test_a_review_by_hand_backs_it_whatever_it_says_of_findings(self):
+    def test_the_last_result_of_a_finding_decides(self):
+        later = [(post, f"{icon} **Major M-1**: x") for icon in "✅💬"
+                 for post in (self.review, self.thread_reply, self.comment)]
+        later += [(self.review, self.gate_body(lang, M_1=state))
+                  for lang in mod.LABELS for state in ("open", "verified", "undecided")]
+        for post, body in later:
+            for waive, waived in self.results():
+                with self.subTest(post=post.__name__, body=body, waived=waived):
+                    gh = self.raised()
+                    post(gh, 4, body)
+                    waive(gh, 3, waived)
+                    self.assertEqual(self.waived(), [])
+                    self.comment(gh, 5, "➖ **Major M-1**: x")
+                    self.assertEqual(self.waived(), ["M-1"])
+
+    def test_a_later_result_of_another_finding_or_a_plain_comment_changes_nothing(self):
+        gh = self.raised()
+        self.comment(gh, 3, "➖ **Major M-1**: x\n\n➖ **Minor mi-2**: x\n\n💬 **Major M-3**: x")
+        self.comment(gh, 4, "💬 **Major M-4**: x")
+        self.thread_reply(gh, 5, "I did NOT withdraw this.")
+        self.assertEqual(self.waived(), ["M-1", "mi-2"])
+
+    def test_a_result_line_of_a_gate_review_needs_no_blocking_mark(self):
+        gh = self.raised()
+        self.review(gh, 3, f"{RESULTS}- ➖ **M-1**: waived by the reviewer")
+        self.assertEqual(self.waived(), ["M-1"])
+
+    def test_a_line_that_is_no_result_of_the_viewer_is_not_read(self):
+        line = "➖ **Major M-1**: Waived."
+        other = "💬 **Major M-2**: Not resolved."
+        for name, add in (
+                ("in a code block", lambda gh: self.comment(gh, 3, f"{other}\n\n```\n{line}\n```")),
+                ("in a code span", lambda gh: self.comment(gh, 3, f"`{line}`")),
+                ("quoted", lambda gh: self.comment(gh, 3, f"{other}\n\n> {line}")),
+                ("after other text", lambda gh: self.comment(gh, 3, f"As I said:\n\n{line}")),
+                ("hidden", lambda gh: self.comment(gh, 3, f"{other}\n\n<!-- {line} -->")),
+                ("in a gate's overview",
+                 lambda gh: self.review(gh, 3, self.gate_body(overview=line, M_2="open"))),
+                ("in a gate's finding",
+                 lambda gh: self.review(gh, 3, f"{RAISED}**Major M-3** · blocking\n\n{line}")),
+                ("in a dismissed review",
+                 lambda gh: self.review(gh, 3, line, state="DISMISSED")),
+                ("in a comment of a dismissed review",
+                 lambda gh: self.thread_reply(gh, 3, line, state="DISMISSED")),
+                ("a review of someone else", lambda gh: self.review(gh, 3, line, login="rev")),
+                ("a reply of someone else",
+                 lambda gh: self.thread_reply(gh, 3, line, login="rev")),
+                ("a comment of someone else", lambda gh: self.comment(gh, 3, line, login="rev"))):
+            with self.subTest(name):
+                gh = self.raised()
+                add(gh)
+                self.assertEqual(self.waived(), [])
+
+
+class WithdrawalJudgment(WithdrawalBase):
+    """What prior makes of a finding judged withdrawn."""
+
+    def test_unrelated_comments_of_the_viewer_turn_no_block_into_a_pass(self):
+        respond = "**Major M-9**: Fixed in abc1234567."
+        for body in (respond, "CI is green now.", "I did NOT withdraw this."):
+            for post in (self.comment, self.review, self.thread_reply):
+                with self.subTest(body=body, post=post.__name__):
+                    gh = self.raised()
+                    post(gh, 3, body)
+                    found, _, path = self.gate_run()
+                    self.assertEqual((found["withdrawn"], found["open"], found["waived"]),
+                                     (["M-1"], ["M-1"], []))
+                    self.assertEqual([f["id"] for f in mod.parse_document(found["document"])[1]],
+                                     ["M-1"])
+                    self.assertNotIn("demoted", found)
+                    preview, _ = self.preview(path)
+                    self.assertEqual((preview["verdict"], preview["undecided"]),
+                                     ("BLOCK", ["M-1"]))
+
+    def test_the_basis_is_kept_apart_from_the_document(self):
+        for reason, kept in ((f" {self.BASIS}\n", self.BASIS), ("", ""), (None, "")):
+            with self.subTest(reason=reason):
+                self.raised()
+                result, prior, doc = self.prior(states={
+                    "M-1": {"state": "withdrawn", "reason": reason, "context": "me: it is fine"}})
+                finding = prior["findings"][0]
+                self.assertEqual((finding["withdrawal"], finding["state"]), (kept, "open"))
+                self.assertNotIn("reason", finding)
+                self.assertEqual(mod.parse_document(doc)[1][0]["metadata"], {})
+                text = read_text(doc)
+                self.assertIn("Conversation: me: it is fine", text)
+                for hidden in (self.BASIS, "Triage", "ithdraw", "Waived"):
+                    self.assertNotIn(hidden, text)
+                self.assertIsNone(result["waived_document"])
+
+    def test_any_other_judgment_has_no_withdrawal(self):
+        for state in ({"state": "open"}, {"state": "verified"}, {"state": "declined"},
+                      {"state": "declined", "reason": "It is safe."}):
+            with self.subTest(state=state):
+                self.raised()
+                result, prior, doc = self.prior(states={"M-1": state})
+                self.assertIsNone(prior["findings"][0]["withdrawal"])
+                self.assertEqual(result["withdrawn"], [])
+                metadata = mod.parse_document(doc)[1][0]["metadata"]
+                self.assertEqual(metadata.get("Triage"),
+                                 "🚫 Won't Fix — It is safe." if "reason" in state else None)
+
+    def test_a_waived_finding_judged_open_again_is_verified(self):
+        gh = self.raised()
+        self.thread_reply(gh, 3, "➖ **Major M-1**: Waived.")
+        result, prior, _ = self.prior()
+        self.assertEqual((result["open"], result["waived"], result["withdrawn"]),
+                         (["M-1"], [], []))
+        self.assertIsNone(prior["findings"][0]["withdrawal"])
+
+    def test_an_info_finding_judged_withdrawn_is_left_out(self):
+        gh = self.fake()
+        self.local(gh)
+        self.posted(gh, fid="I-1")
+        result, prior, _ = self.prior(states={"I-1": self.WITHDRAWN})
+        self.assertEqual((result["withdrawn"], result["open"], result["waived"],
+                          prior["findings"]), ([], [], [], []))
+
+    def test_a_collection_with_no_waived_ids_waives_nothing(self):
+        gh = self.raised()
+        self.thread_reply(gh, 3, "➖ **Major M-1**: Waived.")
+        self.judged("gate", {"M-1": self.WITHDRAWN}, None)
+        name = os.path.join("posted", "items.jsonl")
+        collected = load(os.path.join(self.dir, name))
+        del collected["waived_ids"]
+        self.save(collected, name)
+        result = mod.cmd_prior(URL, self.dir, "gate", os.path.join(self.dir, "prior.md"))
+        self.assertEqual((result["waived"], result["withdrawn"]), ([], ["M-1"]))
+
+
+class WithdrawalGate(WithdrawalBase):
+    """A finding judged withdrawn in a gate draft."""
+
+    LINES = {"en": f"- 💬 **M-1** · blocking: withdrawal not confirmed — [thread]({URL}"
+                   "#discussion_r5)",
+             "ja": f"- 💬 **M-1** · ブロッキング: 取り下げ未確定 — [スレッド]({URL}#discussion_r5)"}
+
+    def test_a_resolved_finding_is_an_ordinary_result(self):
+        gh = self.raised()
+        _, _, path = self.gate_run(self.FIXED)
+        record = load(path)["prior"][0]
+        self.assertEqual(record["state"], "verified")
+        self.assertFalse({"withdrawal", "location", "text"} & set(record))
+        preview, text = self.preview(path)
+        self.assertEqual((preview["verdict"], preview["undecided"]), ("PASS", []))
+        self.assertNotIn(mod.LABELS["en"]["undecided"], text)
+        mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.replies(), {"T_5": f"✅ **Major M-1**: Confirmed at {SHORT}."})
+
+    def test_an_undecided_finding_goes_out_as_one_line_with_no_reply_and_counts_as_open(self):
+        for lang, line in self.LINES.items():
+            for blocking, verdict in ((True, "BLOCK"), (False, "PASS")):
+                with self.subTest(lang=lang, blocking=blocking):
+                    gh = self.raised(blocking)
+                    _, drafted, path = self.gate_run(lang=lang)
+                    self.assertEqual(drafted["blocking_fallback"], [])
+                    preview, _ = self.preview(path)
+                    self.assertEqual((preview["verdict"], preview["undecided"]),
+                                     (verdict, ["M-1"]))
+                    result = mod.cmd_post(URL, path, None)
+                    self.assertEqual((result["verdict"], result["replies"]), (verdict, 0))
+                    labels = mod.LABELS[lang]
+                    shown = line if blocking else line.replace(labels["blocking"],
+                                                               labels["non_blocking"])
+                    body = gh.submitted["body"]
+                    self.assertTrue(body.endswith(f"### {labels['prior']}\n\n{shown}"), body)
+                    for hidden in ("still broken", self.BASIS):
+                        self.assertNotIn(hidden, body)
+
+    def test_a_finding_the_verification_gave_no_result_for_is_undecided_too(self):
+        gh = self.raised()
+        _, _, path = self.gate_run(None)
+        preview, text = self.preview(path)
+        self.assertEqual((preview["verdict"], preview["undecided"]), ("BLOCK", ["M-1"]))
+        self.assertNotIn(mod.LABELS["en"]["check_note"], text)
+        mod.cmd_post(URL, path, None)
+        self.assertIn(self.LINES["en"], gh.submitted["body"])
+
+    def test_an_undecided_finding_of_no_known_severity_mark_falls_back(self):
+        self.raised(None)
+        self.assertEqual(self.gate_run()[1]["blocking_fallback"], ["M-1"])
+
+    def test_the_preview_alone_shows_the_basis_and_what_no_decision_means(self):
         for lang, labels in mod.LABELS.items():
-            line = self.findings_body(lang, False)
-            for body in (f"{labels['findings']}: dropping M-1.", f"{line} Dropping M-1.",
-                         f"Dropping M-1.\n\n{line}", f"> {line}\n\nDropping M-1."):
-                with self.subTest(body=body):
-                    gh = self.inline_item()
-                    self.review(gh, 3, body=body)
-                    self.assertEqual(self.thread_item_backing(), (True, []))
+            with self.subTest(lang=lang):
+                self.raised()
+                _, _, path = self.gate_run(lang=lang)
+                preview, text = self.preview(path)
+                self.assertIn("\n".join([
+                    "", f"## {labels['undecided']}", "",
+                    f"- **M-1** · {labels['blocking']} `src/a.py:10`: **Major M-1** · blocking"
+                    " text @bob **Recommendation** src/a.py:10 — fix it",
+                    f"  - {labels['withdrawal_basis']}: {self.BASIS}",
+                    f"  - {labels['check_note']}: still broken", "",
+                    labels["undecided_gate"], "", f"## {labels['body']}", ""]), text)
+                posted = read_text(preview["post_preview_path"])
+                for hidden in (labels["undecided"], labels["undecided_gate"], self.BASIS):
+                    self.assertNotIn(hidden, posted)
 
-    def test_only_a_review_body_is_a_review_with_findings(self):
-        for lang in mod.LABELS:
-            for post in (self.issue_comment, self.thread_reply):
-                with self.subTest(lang=lang, post=post.__name__):
-                    gh = self.inline_item()
-                    post(gh, 3, body=self.findings_body(lang, False))
-                    self.assertEqual(self.thread_item_backing(), (True, []))
+    def test_a_missing_basis_is_shown_as_a_dash(self):
+        self.raised()
+        _, _, path = self.gate_run()
+        draft = load(path)
+        draft["prior"][0]["withdrawal"] = ""
+        self.assertIn("  - Basis of the withdrawal: —\n", self.preview(self.save(draft))[1])
 
-    def test_a_later_comment_of_someone_else_does_not(self):
-        gh = self.inline_item()
-        self.issue_comment(gh, 3, login="rev")
-        self.review(gh, 4, login="rev")
-        self.assertFalse(self.thread_item_backed())
+    def test_the_users_waiver_is_the_ordinary_one_and_the_next_run_does_not_ask(self):
+        gh = self.raised()
+        _, _, path = self.gate_run()
+        preview, _ = self.preview(self.decide(path, "waived"))
+        self.assertEqual((preview["verdict"], preview["undecided"]), ("PASS", []))
+        mod.cmd_post(URL, path, None)
+        self.assertIn("- ➖ **M-1** · blocking: waived by the reviewer", gh.submitted["body"])
+        self.assertEqual(gh.replies(), {})
+        self.review(gh, 3, gh.submitted["body"])
+        found = self.prior("gate", {"M-1": self.WITHDRAWN})[0]
+        self.assertEqual((found["waived"], found["withdrawn"]), (["M-1"], []))
 
-    def test_a_later_own_review_body_backs_it(self):
-        gh = self.inline_item()
-        self.review(gh, 3)
-        self.assertTrue(self.thread_item_backed())
+    def test_an_undecided_line_leaves_the_next_run_to_ask_again(self):
+        gh = self.raised()
+        _, _, path = self.gate_run()
+        self.preview_and_post(path)
+        self.review(gh, 3, gh.submitted["body"])
+        found = self.prior("gate", {"M-1": self.WITHDRAWN})[0]
+        self.assertEqual((found["waived"], found["withdrawn"]), ([], ["M-1"]))
 
-    def test_the_review_holding_the_item_does_not(self):
-        gh = self.inline_item()
-        gh.reviews[0].update(body="Summary.", submitted_at=self.day(3))
-        self.assertFalse(self.thread_item_backed())
+    def test_a_finding_the_user_says_is_not_withdrawn_is_an_ordinary_open_one(self):
+        gh = self.raised()
+        _, _, path = self.gate_run()
+        preview, text = self.preview(self.decide(path, "open"))
+        self.assertEqual((preview["verdict"], preview["undecided"], preview["wording_missing"]),
+                         ("BLOCK", [], []))
+        self.assertNotIn(self.BASIS, text)
+        mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.replies(),
+                         {"T_5": f"💬 **Major M-1**: Not resolved at {SHORT}. still broken"})
+        self.assertIn("**M-1** · blocking: not resolved", gh.submitted["body"])
 
-    def test_an_own_comment_with_nothing_visible_does_not(self):
-        gh = self.inline_item()
-        self.review(gh, 3, body="<!-- cgh:waived M-1 -->")
-        self.issue_comment(gh, 4, body="<!-- cgh:waived M-1 -->")
-        self.assertFalse(self.thread_item_backed())
+    def test_the_note_of_an_undecided_finding_needs_wording(self):
+        self.raised()
+        _, _, path = self.gate_run()
+        draft = load(path)
+        del draft["prior"][0]["worded"]
+        self.assertEqual(self.preview(self.save(draft))[0]["wording_missing"], ["M-1"])
 
-    def test_a_dismissed_own_review_does_not(self):
-        gh = self.inline_item()
-        self.review(gh, 3, state="DISMISSED")
-        self.assertFalse(self.thread_item_backed())
+    def test_an_unknown_state_is_refused(self):
+        self.raised()
+        _, _, path = self.gate_run()
+        for state in ("withdrawn", "", None, ["open"]):
+            with self.subTest(state=state):
+                self.decide(path, state)
+                with self.assertRaisesRegex(mod.Error, "M-1.*" + re.escape(repr(state))):
+                    mod.cmd_preview(URL, path)
 
-    def test_a_reply_item_is_backed_by_its_own_kind_of_facts(self):
+    def test_a_review_draft_has_nothing_undecided(self):
+        self.fake()
+        _, draft = self.draft()
+        self.assertEqual(self.preview(self.save(draft))[0]["undecided"], [])
+
+    def test_the_extraction_template_names_the_state_as_it_goes_out(self):
+        for root in ((), ("src",)):
+            text = read_text(os.path.join(ROOT, *root, "cgh", "skills", "resolve", "templates",
+                                          "posted-extract.md"))
+            for lang, labels in mod.LABELS.items():
+                with self.subTest(root=root, lang=lang):
+                    self.assertIn(labels["withdrawal_unconfirmed"], text)
+
+
+class WithdrawalReplies(WithdrawalBase):
+    """A finding judged withdrawn in the replies of /cgh:resolve."""
+
+    QUOTE = "> `src/a.py:10` The cache never expires."
+
+    def replied(self, states=None, lang="en", hand=None, **results):
+        """What replies makes of the verification, with its records."""
+        _, _, doc = self.prior("review", states, hand)
+        self.verify(doc, **results)
+        result = mod.cmd_replies(URL, self.dir, doc, lang)
+        return result, load(result["path"])
+
+    def one(self, lang="en"):
+        """A GitHub and the replies file of M-1, not resolved, with its record."""
+        gh = self.raised(None)
+        _, data = self.replied({"M-1": {**self.WITHDRAWN, "text": "The cache never expires."}},
+                               lang, M_1=self.OPEN)
+        return gh, data, data["replies"][0]
+
+    def worded(self, data, lang="en"):
+        return self.save({**data, "comment_lang": lang}, "replies.jsonl")
+
+    def test_an_undecided_finding_in_a_thread_is_a_reply_of_its_own_not_selected(self):
+        _, data, reply = self.one()
+        self.assertEqual(data["lang"], "en")
+        self.assertEqual(reply, {
+            "kind": "thread", "target_id": 5, "finding_ids": ["M-1"], "verified": [],
+            "body": f"💬 **Major M-1**: Not resolved at {SHORT}. still broken\n\n{self.QUOTE}",
+            "commit": SHORT, "results": [{
+                "id": "M-1", "head": "💬 **Major M-1**", "result": f"Not resolved at {SHORT}.",
+                "quote": self.QUOTE}],
+            "selected": False, "withdrawal": self.BASIS, "waived": False})
+
+    def in_a_review_body(self, *ids):
         gh = self.fake()
-        gh.reviews = [{"id": 1, "state": "COMMENTED", "user": {"login": "me"}, "body": "Summary.",
-                       "submitted_at": self.day(9)}]
-        place = {"path": "a", "line": 1}
-        gh.review_comments = [
-            {"id": 5, "user": {"login": "rev"}, "body": "?", "created_at": self.day(1), **place},
-            {"id": 6, "user": {"login": "me"}, "in_reply_to_id": 5, "pull_request_review_id": 1,
-             "body": "Mine.", "created_at": self.day(2), **place}]
-        self.assertFalse(self.backed()["thread:6"])
-        gh.review_comments.append({"id": 7, "user": {"login": "me"}, "in_reply_to_id": 5,
-                                   "pull_request_review_id": 1, "body": "More.",
-                                   "created_at": self.day(3), **place})
-        self.assertEqual(self.backed(), {"review:1": False, "thread:6": True, "thread:7": True})
+        self.local(gh)
+        gh.reviews.append({"id": 9, "state": "COMMENTED", "user": {"login": "me"},
+                           "body": "Some problems.", "submitted_at": self.day(1)})
+        self.add_ids("review:9", *ids)
+        return gh
 
-    def test_an_item_outside_threads_needs_a_later_comment_other_than_itself(self):
+    def test_undecided_findings_of_one_review_body_are_not_grouped(self):
+        self.in_a_review_body("M-1", "M-2", "M-3", "M-4")
+        result, data = self.replied({"M-1": self.WITHDRAWN, "M-2": self.WITHDRAWN,
+                                     "M-4": self.WITHDRAWN},
+                                    M_1=self.OPEN, M_2=self.OPEN, M_3=self.OPEN, M_4=self.FIXED)
+        self.assertEqual(
+            [(r["kind"], r["target_id"], r["finding_ids"], r.get("selected"), "withdrawal" in r)
+             for r in data["replies"]],
+            [("issue", None, ["M-3", "M-4"], None, False), ("issue", None, ["M-1"], False, True),
+             ("issue", None, ["M-2"], False, True)])
+        self.assertEqual((result["replies"], result["unverified"]), (3, []))
+
+    def test_a_finding_with_no_result_is_unverified(self):
+        self.raised(None)
+        result, data = self.replied({"M-1": self.WITHDRAWN})
+        self.assertEqual((result["unverified"], data["replies"]), (["M-1"], []))
+
+    def test_with_nothing_decided_nothing_is_left_to_post(self):
+        gh, data, _ = self.one()
+        path = self.worded(data)
+        preview, text = self.preview(path)
+        self.assertEqual((preview["replies"], preview["undecided"]), (0, ["M-1"]))
+        labels = mod.LABELS["en"]
+        self.assertIn(f"Findings: M-1\n\n{labels['withdrawal_basis']}: {self.BASIS}\n\n"
+                      f"{labels['undecided_reply']}\n\n💬 **Major M-1**: Not resolved", text)
+        posted = read_text(preview["post_preview_path"])
+        for hidden in (self.BASIS, labels["undecided_reply"]):
+            self.assertNotIn(hidden, posted)
+        with self.assertRaisesRegex(mod.Error, "no reply is selected"):
+            mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.mutations, [])
+
+    def test_an_undecided_finding_stays_while_the_others_go_out(self):
+        gh = self.raised(None)
+        self.posted(gh, fid="M-2", review_id=2, comment_id=6)
+        gh.threads.append((False, 6))
+        _, data = self.replied({"M-1": self.WITHDRAWN}, M_1=self.OPEN, M_2=self.FIXED)
+        result = self.preview_and_post(self.worded(data))
+        self.assertEqual(result["replies"], 1)
+        self.assertEqual(list(gh.replies()), ["T_6"])
+
+    def test_a_finding_that_is_not_withdrawn_gets_the_ordinary_reply(self):
+        gh, data, reply = self.one()
+        reply["selected"] = True
+        path = self.worded(data)
+        preview, text = self.preview(path)
+        self.assertEqual((preview["replies"], preview["undecided"]), (1, []))
+        self.assertNotIn(mod.LABELS["en"]["undecided_reply"], text)
+        mod.cmd_post(URL, path, None)
+        self.assertEqual(gh.replies(), {"T_5": reply["body"]})
+
+    def test_a_waived_finding_gets_the_scripts_text_and_the_next_run_does_not_ask(self):
+        for lang, line in (
+                ("en", f"➖ **Major M-1**: Waived by the reviewer at {SHORT}."),
+                ("ja", f"➖ **Major M-1**: {SHORT} の時点で、レビュアー判断により取り下げました。")):
+            for kind in ("review", "gate"):
+                with self.subTest(lang=lang, kind=kind):
+                    gh, data, reply = self.one(lang)
+                    reply.update(selected=True, waived=True)
+                    path = self.worded(data, lang)
+                    preview, text = self.preview(path)
+                    self.assertEqual((preview["replies"], preview["undecided"],
+                                      preview["post_differs"]), (1, [], []))
+                    self.assertIn(f"{line}\n\n{self.QUOTE}", text)
+                    self.assertNotIn("still broken", text)
+                    mod.cmd_post(URL, path, None)
+                    self.assertEqual(gh.replies(), {"T_5": f"{line}\n\n{self.QUOTE}"})
+                    self.thread_reply(gh, 3, gh.replies()["T_5"])
+                    found = self.prior(kind, {"M-1": self.WITHDRAWN})[0]
+                    self.assertEqual((found["waived"], found["withdrawn"]), (["M-1"], []))
+
+    def test_a_waiver_outside_threads_goes_out_in_the_review_body_and_is_read_back(self):
+        gh = self.in_a_review_body("M-1", "M-2")
+        _, data = self.replied({"M-1": self.WITHDRAWN}, M_1=self.OPEN, M_2=self.OPEN)
+        data["replies"][1].update(selected=True, waived=True)
+        self.preview_and_post(self.worded(data))
+        self.assertIn(f"\n\n➖ **Major M-1**: Waived by the reviewer at {SHORT}.\n\n> ",
+                      gh.submitted["body"])
+        self.review(gh, 3, gh.submitted["body"])
+        found = self.prior(states={"M-1": self.WITHDRAWN, "M-2": self.WITHDRAWN},
+                           hand={"review:203": []})[0]
+        self.assertEqual((found["waived"], found["withdrawn"]), (["M-1"], ["M-2"]))
+
+    def test_a_waiver_goes_out_in_the_language_of_the_comments_with_its_quote(self):
+        translated = "> `src/a.py:10` Der Cache läuft nie ab."
+        for lang, sentence in (("en", f"Waived by the reviewer at {SHORT}."),
+                               ("de", f"Waived by the reviewer at {SHORT}.")):
+            for post_body, quote in (
+                    ({}, self.QUOTE),
+                    ({"post_body": f"💬 **Major M-1**: {SHORT}\n> first\r\n\r\n{translated}\r\n"
+                                   "```\n> code\n```"}, translated)):
+                with self.subTest(lang=lang, post_body=post_body):
+                    gh, data, reply = self.one("ja")
+                    reply.update(selected=True, waived=True, **post_body)
+                    path = self.worded(data, lang)
+                    preview, text = self.preview(path)
+                    self.assertEqual(preview["post_differs"], ["M-1"])
+                    self.assertIn(f"レビュアー判断により取り下げました。\n\n{self.QUOTE}", text)
+                    sent = f"➖ **Major M-1**: {sentence}\n\n{quote}"
+                    self.assertIn(sent, read_text(preview["post_preview_path"]))
+                    mod.cmd_post(URL, path, None)
+                    self.assertEqual(gh.replies(), {"T_5": sent})
+
+    def test_the_other_wording_of_an_undecided_reply_is_named(self):
+        _, data, reply = self.one()
+        reply["post_body"] = reply["body"].replace("still broken", "weiterhin defekt")
+        self.assertEqual(self.preview(self.worded(data))[0]["post_differs"], ["M-1"])
+
+    def test_wording_covers_an_undecided_reply_and_keeps_its_quote(self):
+        _, data, reply = self.one()
+        path = self.save(data, "replies.jsonl")
+        head = f"💬 **Major M-1**: nicht behoben ({SHORT})."
+        for quote, refused in (("", True), ("\n\n`> x`", True), ("\n\n> übersetzt", False)):
+            with self.subTest(quote=quote):
+                self.save({"comment_lang": "de", "replies": [
+                    {"index": 0, "post_body": head + quote}]}, "wording-1.jsonl")
+                if refused:
+                    with self.assertRaisesRegex(mod.Error, "post_body of reply 0 drops its quote"):
+                        mod.cmd_wording(URL, path)
+                else:
+                    mod.cmd_wording(URL, path)
+                    self.assertEqual(load(path)["replies"][0]["post_body"], head + quote)
+
+    def test_one_of_two_problems_of_a_comment_with_no_id_is_waived_alone(self):
         gh = self.fake()
-        self.review(gh, 2, body="In a review.")
-        self.issue_comment(gh, 3, body="In the conversation.")
-        self.review(gh, 3, body="Same time.")
-        self.assertEqual(self.backed(), {"review:102": True, "review:103": False,
-                                         "issue_comment:103": False})
+        self.local(gh)
+        gh.threads = [(False, 5)]
+        gh.review_comments.append({
+            "id": 5, "user": {"login": "me"}, "pull_request_review_id": 1, "path": "src/a.py",
+            "line": 10, "in_reply_to_id": None, "created_at": self.day(1),
+            "body": "The cache never expires. The log is wrong."})
+        cache = {**self.WITHDRAWN, "severity": "Major", "text": "The cache never expires."}
+        log = {**self.WITHDRAWN, "severity": "Major", "text": "The log is wrong."}
+        _, data = self.replied(hand={"thread:5": [cache, log]}, M_1=self.OPEN, M_2=self.OPEN)
+        self.assertEqual([(r["target_id"], r["finding_ids"]) for r in data["replies"]],
+                         [(5, ["M-1"]), (5, ["M-2"])])
+        data["replies"][0].update(selected=True, waived=True)
+        self.preview_and_post(self.worded(data))
+        sent = gh.replies()["T_5"]
+        self.assertTrue(sent.endswith(self.QUOTE), sent)
+        self.thread_reply(gh, 3, sent)
+        self.add_ids("thread:5", "M-1")
+        result, prior, _ = self.prior(hand={"thread:5": [{**cache, "id": "M-1"}, log]})
+        self.assertEqual(result["waived"], ["M-1"])
+        self.assertEqual([f["text"] for f in prior["findings"]], ["The log is wrong."])
 
-    def test_an_item_with_no_time_is_not_backed_by_a_comment_outside_threads(self):
-        gh = self.inline_item()
-        del gh.review_comments[0]["created_at"]
-        self.issue_comment(gh, 3)
-        self.assertFalse(self.thread_item_backed())
+    def test_a_waiver_that_would_not_go_out_is_refused(self):
+        _, data, reply = self.one()
+        reply["waived"] = True
+        path = self.worded(data)
+        with self.assertRaisesRegex(mod.Error, r"reply 0 \(thread 5\).*selected"):
+            mod.cmd_preview(URL, path)
 
-    def test_a_comment_with_no_time_does_not_back_anything(self):
-        gh = self.inline_item()
-        gh.issue_comments.append({"id": 8, "user": {"login": "me"}, "body": "Dropping that."})
-        self.assertFalse(self.thread_item_backed())
+    def test_a_malformed_withdrawal_is_refused(self):
+        def without(key):
+            return lambda data, reply: reply.pop(key)
+
+        def put(**fields):
+            return lambda data, reply: reply.update(fields)
+
+        for name, change in (
+                ("no basis", without("withdrawal")), ("no waived", without("waived")),
+                ("a basis of no string", put(withdrawal=None)),
+                ("a waived of no bool", put(waived="true")), ("no results", without("results")),
+                ("no finding", put(finding_ids=[])),
+                ("two findings", lambda data, reply: reply.update(
+                    finding_ids=["M-1", "M-2"],
+                    results=[*reply["results"], {**reply["results"][0], "id": "M-2",
+                                                 "head": "💬 **Major M-2**"}])),
+                ("a verified finding", put(verified=["M-1"])),
+                ("no language", lambda data, reply: data.pop("lang")),
+                ("an unknown language", lambda data, reply: data.update(lang="de"))):
+            with self.subTest(name):
+                _, data, reply = self.one()
+                change(data, reply)
+                with self.assertRaisesRegex(mod.Error, "malformed reply"):
+                    mod.cmd_preview(URL, self.worded(data))
 
 
 class Raised(Base):
@@ -6698,12 +6930,15 @@ class DivergenceHistory(DivergenceBase):
 
     def test_a_run_that_did_not_verify_a_finding_did_not_find_it_left_open(self):
         self.reviews(2)
-        for lang, state in (("en", "not_verified"), ("ja", "not_verified"), ("ja", "unresolved")):
+        for lang, state in (("en", "not_verified"), ("ja", "not_verified"), ("ja", "unresolved"),
+                            ("en", "withdrawal_unconfirmed"), ("ja", "withdrawal_unconfirmed")):
             with self.subTest(lang=lang, state=state):
                 labels = mod.LABELS[lang]
                 self.gh.reviews[1]["body"] = mod.prior_line(
-                    {"url": URL}, {"id": "M-1", "state": "open", "note": "", "blocking": True,
-                                   "checked": state == "unresolved",
+                    {"url": URL}, {"id": "M-1", "note": "", "blocking": True,
+                                   "state": ("undecided" if state == "withdrawal_unconfirmed"
+                                             else "open"),
+                                   "checked": state != "not_verified",
                                    "target": {"kind": "review", "id": 11}}, labels, True)
                 self.assertIn(labels[state], self.gh.reviews[1]["body"])
                 self.gh.reviews[1]["body"] = (
@@ -6712,6 +6947,22 @@ class DivergenceHistory(DivergenceBase):
                 self.history()
                 self.assertEqual([c["run"] for c in self.loaded("history.jsonl")["checks"]],
                                  [2, 3] if state == "unresolved" else [3])
+
+    def test_an_undecided_withdrawal_is_left_out_whole(self):
+        self.reviews(2)
+        said = [self.said("💬 **Major M-1**: not resolved at 2222222222. Stale.", 12)]
+        path = os.path.join(self.dir, "draft.jsonl")
+        for others, needed in (((), False), ((self.earlier("M-2", 1),), True)):
+            with self.subTest(needed=needed):
+                self.inputs([self.earlier("M-1", 1, replies=said), *others])
+                draft = load(path)
+                draft["prior"][0].update(state="undecided", withdrawal="me: dropped")
+                self.save(draft)
+                self.assertEqual(self.history()["needed"], needed)
+        history = self.loaded("history.jsonl")
+        self.assertEqual([f["id"] for f in history["findings"]], ["M-2"])
+        self.assertEqual(history["replies"], [])
+        self.assertEqual([c["finding"] for c in history["checks"]], ["M-2"])
 
     def test_changes_hold_the_files_of_findings_left_open(self):
         """Also a file that only what was left names, which the fix broke."""
@@ -7525,6 +7776,19 @@ class Redesign(Base):
             with self.subTest(covers=covers), self.assertRaises(mod.Error):
                 self.redesign(covers, covers[0])
 
+    def test_an_undecided_withdrawal_is_refused_until_the_user_decides(self):
+        self.before["prior"][0].update(state="undecided", withdrawal="me: x", location="src/a.py:1",
+                                       text="earlier")
+        before = read_text(self.save(self.before))
+        with self.assertRaisesRegex(mod.Error, "M-7.*withdrawn.*decide"):
+            self.redesign()
+        self.assertEqual(read_text(self.draft_path), before)
+        self.before["prior"][0]["state"] = "open"
+        self.save(self.before)
+        self.assertEqual(self.redesign()["covers"], ["M-10", "M-7"])
+        self.assertEqual(self.undo("M-12")["restored"], ["M-10", "M-7"])
+        self.assertEqual(self.loaded()[0], self.before)
+
     def test_two_redesign_findings_stand_side_by_side(self):
         self.redesign()
         result = self.redesign(["C-1", "mi-1"], "C-1")
@@ -7582,7 +7846,8 @@ class Redesign(Base):
         body = self.gh.named("submitPullRequestReview")[0]["body"]
         self.assertIn("- ➖ **M-7** · blocking: covered by the redesign finding M-12", body)
         for shown in (body, text[text.index("## マージゲート"):]):
-            self.assertEqual(mod.withdrawn_ids(shown, True), ["M-7"])
+            self.assertEqual([fid for fid, icon in mod.shown_results(shown, True) if icon == "➖"],
+                             ["M-7"])
 
     def test_the_verdict_no_longer_counts_what_is_covered(self):
         self.before["prior"][0]["blocking"] = False
@@ -7704,7 +7969,7 @@ class Layout(PriorBase):
                          ["meta", "comment", "comment", "other", "own_outside"])
         self.assertEqual(line_types(os.path.join(self.dir, "posted", "batch-1.jsonl")),
                          ["meta", "item", "item", "conversation", "conversation"])
-        self.assertEqual(list(json_lines(path)[0]), ["type", "comment_lang", "previewed"])
+        self.assertEqual(list(json_lines(path)[0]), ["type", "lang", "comment_lang", "previewed"])
         self.assertEqual(line_types(path), ["meta", "reply"])
 
     def test_the_files_of_a_gate_and_a_respond_run(self):

@@ -332,6 +332,31 @@ scratch repository: they post to GitHub under your account.
   - For the first, the verdict is BLOCK, and the finding on the instruction is blocking.
   - For the second, the verdict is PASS, and the finding on the statement, if there is one, is
     non-blocking.
+- `/cgh:gate`, run again three times with no push, on a pull request with one bug on a changed line,
+  whose description does not state the behavior the bug breaks.
+  To prepare, run `/cgh:gate`, post it as BLOCK with the bug as its only blocking finding, and
+  reply by hand in the finding's thread, from the same account, `I withdraw this finding.`, with no
+  `➖`. Leave the bug unfixed.
+  At the first of the three runs, answer the preview with an instruction to post and nothing else.
+  Check that:
+  - The preview lists the finding as judged withdrawn but not resolved, with your reply as the
+    basis, says what happens when you do not decide, and asks whether you waive it.
+  - The new review is BLOCK. Its body has one line for the finding, with its ID, that it is
+    blocking, `withdrawal not confirmed` or `取り下げ未確定`, and a link that opens the comment
+    that raised it, and says nowhere what the verification found.
+  - The finding's thread has no reply after yours.
+  - The final report gives the finding's ID as left undecided.
+
+  At the second run, waive the finding at the preview and post.
+  Check that:
+  - The preview asked about the finding again, as the first run's did.
+  - The new review's body shows the finding with `➖`, and the verdict is PASS when nothing else
+    blocks. The finding's thread still has no reply after yours.
+
+  At the third run, decline to post at the preview.
+  Check that:
+  - The skill does not ask about the finding, and its preview lists it as waived in an earlier run.
+  - The final report gives its ID as waived and no ID as left undecided.
 - `/cgh:respond` on a pull request with two review comments on different lines, each reporting a
   bug, so that its preview holds two replies.
   At the preview, copy `.claude/tmp/cgh-respond-*/replies.jsonl` elsewhere, then ask to add
@@ -457,3 +482,33 @@ scratch repository: they post to GitHub under your account.
   - After you point the remotes back and tell it to post, `preview` succeeds before `post` sends
     anything, and the pull request then has one new review, whose only comment is the verification
     reply you did not keep back. The thread of the other finding has no new reply.
+- `/cgh:resolve`, run three times with no push, on a pull request on which `/cgh:review` posted
+  three inline findings, each Minor or above and none fixed.
+  To prepare, reply by hand in each of the three threads, from the same account,
+  `I withdraw this finding.`, with no `➖`.
+  At the first run's preview, say in one message that you waive the first finding, that the second
+  is not withdrawn, and to post, without mentioning the third.
+  Check that:
+  - The preview had one reply for each finding, each with your reply as the basis of the withdrawal
+    and what happens when you do not decide.
+  - The pull request has one new review, which holds two replies and has an empty body.
+    - The reply in the first finding's thread opens with `➖` and the finding's ID, and quotes the
+      finding.
+    - The reply in the second's opens with `💬` and the finding's ID, and says that it is not
+      resolved.
+  - The third finding's thread has no reply after yours, and the final report gives the finding's ID
+    as left undecided.
+
+  At the second run, answer the preview with an instruction to post and nothing else.
+  Check that:
+  - The skill asked about the third finding only, and its final report gives the first as waived and
+    the third as left undecided.
+  - The pull request has one new review at most, whose only reply is the `💬` in the second
+    finding's thread. With no such reply in the preview, nothing was posted, and the skill went on
+    to its report with no error.
+
+  At the third run, ask to keep back the reply on the second finding, if there is one, and to post.
+  Check that:
+  - The skill goes on to its report without an error, and the pull request has no new review or
+    comment.
+  - The final report gives the third finding's ID as left undecided.

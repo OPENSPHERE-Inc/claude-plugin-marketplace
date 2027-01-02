@@ -127,6 +127,9 @@ HTML_COMMENT_RE = re.compile(
 )
 PRIOR_VERIFIED = "✅ Verified — Verified at an earlier commit"
 POSTED_STATES = ("open", "declined", "verified", "withdrawn")
+# The states of a prior record of a draft; an undecided one was judged withdrawn, was not found
+# resolved, and waits for the user's decision.
+PRIOR_STATES = ("verified", "open", "undecided", "waived")
 SKIP_REASONS = ("other_kind", "no_problem")
 DISCUSSION_FIELDS = ("raised_by", "location", "problem", "answers", "conclusion", "reason",
                      "reason_by", "tracked", "tracked_by", "tracked_role")
@@ -301,7 +304,19 @@ LABELS = {
         "replies": "Replies",
         "not_triaged": "not triaged",
         "comment_lang": "Comments go out in",
-        "withdrawn": "Judged withdrawn from comments, code not checked",
+        "waived_earlier": "Waived in an earlier run, code not checked",
+        "withdrawal_unconfirmed": "withdrawal not confirmed",
+        "waived_result": "Waived by the reviewer at {sha}.",
+        "undecided": "Judged withdrawn but not resolved: your decision",
+        "withdrawal_basis": "Basis of the withdrawal",
+        "check_note": "What the check found",
+        "undecided_gate": ("Unless you waive such a finding or say it is not withdrawn, the review"
+                           " body shows it as \"withdrawal not confirmed\", its thread gets no"
+                           " reply, it counts toward the verdict like an open finding, and the next"
+                           " run asks again."),
+        "undecided_reply": ("Undecided: unless you waive it or say it is not withdrawn, it gets no"
+                            " reply and stays as it is, and the next run asks again. The reply if"
+                            " it is not withdrawn:"),
         "redesign": "Redesign",
         "covered_by": "covered by the redesign finding {id}",
     },
@@ -333,22 +348,28 @@ LABELS = {
         "replies": "返信",
         "not_triaged": "未トリアージ",
         "comment_lang": "投稿する言語",
-        "withdrawn": "コメントから取り下げと判定された指摘（コードは未確認）",
+        "waived_earlier": "以前の実行で取り下げ済みの指摘（コードは未確認）",
+        "withdrawal_unconfirmed": "取り下げ未確定",
+        "waived_result": "{sha} の時点で、レビュアー判断により取り下げました。",
+        "undecided": "取り下げと判定されたが未解決の指摘（要判断）",
+        "withdrawal_basis": "取り下げと判定した根拠",
+        "check_note": "検証の結果",
+        "undecided_gate": ("取り下げるか、取り下げていないかを決めない指摘は、レビュー本文に"
+                           "「取り下げ未確定」と示します。スレッドには返信せず、未解決の指摘と同じく"
+                           "判定に数え、次回の実行で再び確認します。"),
+        "undecided_reply": ("未決定: 取り下げるか、取り下げていないかを決めない限り、返信せずそのまま"
+                            "残し、次回の実行で再び確認します。取り下げていない場合の返信:"),
         "redesign": "再設計",
         "covered_by": "再設計の指摘 {id} に統合",
     },
 }
-NOT_VERIFIED = {labels["not_verified"] for labels in LABELS.values()}
+# The results with 💬 of a run that did not find the finding open.
+NOT_FOUND_OPEN = tuple(labels[name] for labels in LABELS.values()
+                       for name in ("not_verified", "withdrawal_unconfirmed"))
 BLOCKING_WORDS = {labels[name]: name == "blocking" for labels in LABELS.values()
                   for name in ("blocking", "non_blocking")}
 # The verdict heading review_body writes at the start of a gate review's body.
 GATE_HEADINGS = tuple(f"## {labels['gate']}:" for labels in LABELS.values())
-# The count line review_body writes at the start of a /cgh:review review's body.
-SEVERITY_COUNT = rf"(?:{'|'.join(SEVERITIES.values())}) [0-9]+"
-FINDINGS_LINE_RE = re.compile(
-    rf"(?:{'|'.join(labels['findings'] for labels in LABELS.values())}): "
-    rf"{SEVERITY_COUNT}(?: / {SEVERITY_COUNT})* \([0-9a-f]{{{SHORT_SHA}}}\)[ \t\r]*$",
-    re.M)
 # The headings review_body writes over the result lines and over the finding blocks.
 RESULTS_HEADINGS = tuple(f"### {labels['prior']}" for labels in LABELS.values())
 RAISED_HEADINGS = tuple(f"### {labels['out_of_diff']}" for labels in LABELS.values())
@@ -998,8 +1019,7 @@ def own_item(comment, target, key, location, replies, earlier_ids, holder):
     """A comment of the viewer, with `holder` the key of the review or comment that holds it."""
     return {"key": key, "id": None, "severity": None, "location": location,
             "text": visible_body(comment), "recommendation": [], "target": target,
-            "replies": replies, "earlier_ids": earlier_ids, "holder": holder,
-            "created_at": comment_time(comment)}
+            "replies": replies, "earlier_ids": earlier_ids, "holder": holder}
 
 
 def comment_place(comment):
@@ -1019,44 +1039,6 @@ def is_gate_review(review):
     return visible_body(review).startswith(GATE_HEADINGS)
 
 
-def is_findings_review(review):
-    """Whether a review's visible body opens with the count line of a /cgh:review review."""
-    return bool(FINDINGS_LINE_RE.match(visible_body(review)))
-
-
-def withdrawn_ids(text, gate):
-    """The finding IDs a verification result shows as withdrawn, with ➖ in their result headings,
-    or None for a visible text that is not a verification result: neither the body of a gate review
-    or a comment in one, as `gate` says, nor one that opens with a result heading.
-    """
-    text = without_code(text)
-    if not gate and not RESULT_LINE_RE.match(text):
-        return None
-    return [FINDING_ID_RE.search(m.group(1)).group() for m in RESULT_LINE_RE.finditer(text)
-            if m.group(1).startswith("➖")]
-
-
-def later_outside(item, own_outside):
-    """The withdrawn_ids of each of the viewer's review bodies and issue comments written after
-    the item, other than the one holding it: `own_outside` holds the key, time, and withdrawn_ids
-    of each, empty for the body of a /cgh:review review.
-    """
-    if not item["created_at"]:
-        return []
-    return [ids for key, when, ids in own_outside
-            if key != item["holder"] and when > item["created_at"]]
-
-
-def backing(item, own_outside, in_thread):
-    """What the viewer's replies in the item's thread, whose withdrawn_ids `in_thread` holds, and
-    the comments later_outside takes for it back: whether any of them is neither a verification
-    result nor the body of a /cgh:review review, and so backs the withdrawal of any finding of the
-    item, and the sorted IDs the verification results among them show as withdrawn.
-    """
-    withdrawn = later_outside(item, own_outside) + in_thread
-    return None in withdrawn, sorted({fid for ids in withdrawn for fid in ids or []})
-
-
 def marks_in(text):
     """The finding ID and blocking word of each mark a comment's text shows outside code, in
     order.
@@ -1072,23 +1054,56 @@ def raised_mark(text):
     return [mark.groups()] if mark else []
 
 
+def review_sections(body):
+    """The lines of a gate review's body outside code in the section of its result lines and in that
+    of its finding blocks, as two lists.
+    """
+    results, raised = [], []
+    section = None
+    for line in without_code(body).split("\n"):
+        heading = line.rstrip()
+        if heading in RAISED_HEADINGS:
+            section = raised
+        elif heading in RESULTS_HEADINGS and section is None:
+            section = results
+        elif section is not None:
+            section.append(line)
+    return results, raised
+
+
 def review_marks(body):
     """The finding ID and blocking word of each result line and of each finding heading in their
     sections of a gate review's body, as two lists.
     """
-    results, raised = [], []
-    section, pattern = None, None
-    for line in without_code(body).split("\n"):
-        heading = line.rstrip()
-        if heading in RAISED_HEADINGS:
-            section, pattern = raised, RAISED_MARK_RE
-        elif heading in RESULTS_HEADINGS and section is None:
-            section, pattern = results, RESULT_MARK_RE
-        elif section is not None:
-            mark = pattern.match(line)
-            if mark:
-                section.append(mark.groups())
-    return results, raised
+    return tuple([mark.groups() for mark in map(pattern.match, lines) if mark]
+                 for pattern, lines in zip((RESULT_MARK_RE, RAISED_MARK_RE), review_sections(body)))
+
+
+def shown_results(text, gate):
+    """The finding ID and icon of each result a text shows, in order: the result lines in their
+    section of a gate review's body, as `gate` says it is, or those of a verification result, a text
+    that opens with one.
+    """
+    if gate:
+        text = "\n".join(review_sections(text)[0])
+    else:
+        text = without_code(text)
+        if not RESULT_LINE_RE.match(text):
+            return []
+    return [(FINDING_ID_RE.search(heading).group(), heading[0])
+            for heading in RESULT_LINE_RE.findall(text)]
+
+
+def waived_ids(gates, others):
+    """The sorted IDs of the findings that the last result shown for them, in the viewer's gate
+    reviews and in `others`, the viewer's other reviews and comments, shows as waived. A result line
+    the viewer wrote by hand counts as well.
+    """
+    posted = [(entry, True) for entry in gates] + [(entry, False) for entry in others]
+    last = {}
+    for entry, gate in sorted(posted, key=lambda pair: comment_time(pair[0])):
+        last.update(shown_results(visible_body(entry), gate))
+    return sorted(fid for fid, icon in last.items() if icon == "➖")
 
 
 def blocking_marks(gates, roots):
@@ -1114,10 +1129,10 @@ def blocking_marks(gates, roots):
 
 def posted_items(pr, viewer, earlier):
     """The viewer's comments with the replies in their threads and `earlier`, the finding IDs by
-    key, on each comment, the conversation outside threads, and the marks of their findings.
-    A thread the viewer started in a review dismissed since is left out whole, its replies in
-    other reviews included. A reply in one of the viewer's own threads, or one that a gate review
-    holds, is no item.
+    key, on each comment, the conversation outside threads, the marks of their findings, and their
+    waived_ids. A thread the viewer started in a review dismissed since is left out whole, its
+    replies in other reviews included. A reply in one of the viewer's own threads, or one that a
+    gate review holds, is no item.
     """
     reviews, comments, issue_comments = visible_comments(pr)
     dismissed = {r.get("id") for r in reviews if r.get("state") == "DISMISSED"}
@@ -1135,13 +1150,9 @@ def posted_items(pr, viewer, earlier):
         return comment_author(entry) == viewer and visible_body(entry)
 
     gates = {r.get("id") for r in reviews if own(r) and is_gate_review(r)}
-
-    def withdrawn(entry, review_id=None):
-        return withdrawn_ids(visible_body(entry), review_id in gates)
-
     own_roots = {c.get("id") for c in live if own(c) and not c.get("in_reply_to_id")}
     by_id = {c.get("id"): c for c in live}
-    items, in_threads = [], {}
+    items = []
     for review in filter(own, standing):
         key = f"review:{review.get('id')}"
         items.append(own_item(review, {"kind": "review", "id": review.get("id")}, key, "PR", [],
@@ -1156,8 +1167,6 @@ def posted_items(pr, viewer, earlier):
                         comment_place(comment),
                         [{**spoken(c, viewer), "holder": review_key(c)} for c in replies],
                         earlier.get(f"thread:{root or cid}", []), review_key(comment))
-        in_threads[item["key"]] = [withdrawn(c, c.get("pull_request_review_id"))
-                                   for c in filter(own, replies)]
         item["review_opening"] = visible_body(review_of.get(rid, {}))[:OPENING_LIMIT]
         if root in by_id:
             item["thread_root"] = spoken(by_id[root], viewer)
@@ -1169,17 +1178,11 @@ def posted_items(pr, viewer, earlier):
     outside = [{"key": f"review:{r.get('id')}", **spoken(r, viewer)} for r in reviews]
     outside += [{"key": f"issue_comment:{c.get('id')}", **spoken(c, viewer)}
                 for c in issue_comments]
-    own_outside = [(f"review:{r.get('id')}", comment_time(r),
-                    [] if is_findings_review(r) else withdrawn(r, r.get("id")))
-                   for r in filter(own, standing)]
-    own_outside += [(f"issue_comment:{c.get('id')}", comment_time(c), withdrawn(c))
-                    for c in filter(own, issue_comments)]
-    for item in items:
-        item["backed"], item["backed_ids"] = backing(item, own_outside,
-                                                     in_threads.get(item["key"], []))
-    marks = blocking_marks([r for r in standing if r.get("id") in gates],
-                           [c for c in live if c.get("id") in own_roots])
-    return items, by_time(entry for entry in outside if entry["text"]), marks
+    own_gates = [r for r in standing if r.get("id") in gates]
+    marks = blocking_marks(own_gates, [c for c in live if c.get("id") in own_roots])
+    waived = waived_ids(own_gates, [*(r for r in filter(own, standing) if r.get("id") not in gates),
+                                    *filter(own, live), *filter(own, issue_comments)])
+    return items, by_time(entry for entry in outside if entry["text"]), marks, waived
 
 
 def reply_shown(reply):
@@ -1188,10 +1191,10 @@ def reply_shown(reply):
 
 
 def cmd_collect(pr_url, tmp_dir, kind):
-    """Writes, in <tmp_dir>/posted, items.jsonl, the single object {"items", "batches", "marks"}
-    that prior reads, and batch-<n>.jsonl, record files for whoever judges which items hold
-    findings of `kind`. Their metadata line holds viewer, author, assignees, and kind, and their
-    records are:
+    """Writes, in <tmp_dir>/posted, items.jsonl, the single object {"items", "batches", "marks",
+    "waived_ids"} that prior reads, and batch-<n>.jsonl, record files for whoever judges which items
+    hold findings of `kind`. Their metadata line holds viewer, author, assignees, and kind, and
+    their records are:
 
         item          key, earlier_ids, location, text, and, in a thread, review_opening
         thread_root   the first comment of the thread of an item that replies in someone else's:
@@ -1201,18 +1204,18 @@ def cmd_collect(pr_url, tmp_dir, kind):
                       or in a batch with an item outside threads
 
     An item's key is review:<id>, thread:<its own id>, or issue_comment:<id>. In items.jsonl,
-    backed and backed_ids are what backing gives, and marks what blocking_marks gives.
+    marks is what blocking_marks gives, and waived_ids what waived_ids gives.
     """
     pr = checked_pr(pr_url)
     earlier, _ = known_ids(tmp_dir)
     people = participants(pr, view_pr(pr, require_open=False))
-    items, outside, marks = posted_items(pr, people["viewer"], earlier)
+    items, outside, marks, waived = posted_items(pr, people["viewer"], earlier)
     directory = os.path.join(tmp_dir, "posted")
     os.makedirs(directory, exist_ok=True)
     batches = batched(items, lambda i: (len(i["text"]) + sum(len(r["text"]) for r in i["replies"])
                                         + len(i.get("thread_root", {}).get("text", ""))))
     write_json(os.path.join(directory, "items.jsonl"),
-               {"items": items, "batches": len(batches), "marks": marks})
+               {"items": items, "batches": len(batches), "marks": marks, "waived_ids": waived})
     shown = ("key", "earlier_ids", "location", "text", "review_opening")
     for n, batch in enumerate(batches, 1):
         data = {**people, "kind": kind,
@@ -1347,7 +1350,7 @@ def document_location(location):
     return " ".join(location.split()).replace("`", "").replace("<!--", "&lt;!--")
 
 
-def withdrawn_line(finding):
+def waived_line(finding):
     line = (f"- **{finding['id']}** `{document_location(finding['location'])}`: "
             f"{document_text(finding['text'])}")
     return f"{line} — {document_text(finding['reason'])}" if finding.get("reason") else line
@@ -1385,17 +1388,18 @@ def write_prior_document(path, pr, view, merge_base, viewer, findings, state, tr
                 lines.append(f"- **Verification:** {PRIOR_VERIFIED}")
             lines += [f"<!-- /METADATA({f['id']}) -->", "", "---", ""]
     if waived:
-        lines += ["## Withdrawn Findings", "",
-                  "Judged withdrawn from the viewer's comments; the code was not checked.", ""]
-        lines += [withdrawn_line(f) for f in waived] + [""]
+        lines += ["## Waived Findings", "",
+                  "The viewer waived these findings in an earlier result; the code was not "
+                  "checked.", ""]
+        lines += [waived_line(f) for f in waived] + [""]
     with open(path, "w", encoding="utf-8", newline="\n") as out:
         out.write("\n".join(lines))
 
 
 def write_waived_document(path, pr, findings):
     lines = ["# Waived Findings", "",
-             f"These findings of pull request #{pr.number} were judged withdrawn from the viewer's "
-             "comments; the code was not checked.", ""]
+             f"The viewer waived these findings of pull request #{pr.number} in an earlier result; "
+             "the code was not checked.", ""]
     for f in findings:
         lines += [f"## {f['id']} — `{document_location(f['location'])}`", "",
                   document_text(f["text"]), ""]
@@ -1416,16 +1420,17 @@ def cmd_prior(pr_url, tmp_dir, kind, document, trust=False):
     object in the form skills/resolve/templates/posted-extract.md gives. Writes:
 
         <tmp_dir>/prior.jsonl  the single object {"findings", "waived"}. findings leaves out Info,
-                               which creview's verification skips.
+                               which creview's verification skips. withdrawal holds the basis
+                               of the judgment of one judged withdrawn, or else null.
         document               a review document of those findings for creview's verification, when
                                there are any. One judged verified is in it to be checked again.
-        waived_document        the findings judged withdrawn, when there are any. With no document
-                               it goes next to where that would be, so that it outlasts tmp_dir.
+        waived_document        the findings judged withdrawn that the viewer's last result shows as
+                               waived, when there are any. With no document it goes next to where
+                               that would be, so that it outlasts tmp_dir.
 
-    A finding judged withdrawn rests on the comments alone, with the code unchecked, so it is
-    recorded with its reason, and one that no later comment of the viewer backs stays open, in
-    demoted. Stops when there are findings and the working tree holds what the pull request does
-    not.
+    Any other finding judged withdrawn is verified like an open one and is in both open and
+    withdrawn of the output: the user decides on it when it is not resolved. Stops when there are
+    findings and the working tree holds what the pull request does not.
     """
     pr = checked_pr(pr_url)
     view = view_pr(pr)
@@ -1439,13 +1444,18 @@ def cmd_prior(pr_url, tmp_dir, kind, document, trust=False):
     skip_of = [(i, skipped.get(i["key"], {})) for i in unsettled]
     settled = settled_findings(collected["items"], judged, known_ids(tmp_dir)[1],
                                collected.get("marks", {}))
-    demoted = [f for f in settled if f["state"] == "withdrawn" and not f["backed"]
-               and f["id"] not in f["backed_ids"]]
-    for finding in demoted:
-        finding["state"] = "open"
-        finding.pop("reason", None)
-    waived = [f for f in settled if f["state"] == "withdrawn"]
-    findings = [f for f in settled if f["state"] != "withdrawn" and f["severity"] != "Info"]
+    waived, findings = [], []
+    for finding in settled:
+        finding["withdrawal"] = None
+        if finding["state"] == "withdrawn":
+            if finding["id"] in collected.get("waived_ids", []):
+                waived.append(finding)
+                continue
+            # A reason would reach the document as a triage, which can settle the finding.
+            reason = finding.pop("reason")
+            finding.update(state="open", withdrawal=(reason or "").strip())
+        if finding["severity"] != "Info":
+            findings.append(finding)
     write_json(os.path.join(tmp_dir, "prior.jsonl"), {
         "findings": findings,
         "waived": [{k: f.get(k) for k in ("id", "location", "text", "reason")} for f in waived]})
@@ -1472,7 +1482,8 @@ def cmd_prior(pr_url, tmp_dir, kind, document, trust=False):
         "pr_body_path": write_pr_body(tmp_dir, view),
         "open": [f["id"] for f in findings if not f["verified"]],
         "verified": [f["id"] for f in findings if f["verified"]],
-        "waived": [f["id"] for f in waived], "demoted": [f["id"] for f in demoted],
+        "waived": [f["id"] for f in waived],
+        "withdrawn": [f["id"] for f in findings if f["withdrawal"] is not None],
         "document": written, "waived_document": waived_document,
         "unjudged": [{"key": i["key"], "ids": i["earlier_ids"]} for i, skip in skip_of if not skip],
         "other_kind": sum(skip.get("reason") == "other_kind" for _, skip in skip_of),
@@ -1613,10 +1624,13 @@ def prior_states(pr, prior_doc, head, earlier):
             unchanged.append(f["id"])
             continue
         marked = source.get("blocking")
+        undecided = not verified and source.get("withdrawal") is not None
+        shown = {k: source[k] for k in ("withdrawal", "location", "text")} if undecided else {}
         prior.append({"id": f["id"], "severity": f["severity"],
                       "blocking": f["severity"] in SERIOUS if marked is None else marked,
-                      "state": "verified" if verified else "open", "checked": result is not None,
-                      "note": note, "target": source.get("target")})
+                      "state": ("verified" if verified else "undecided" if undecided else "open"),
+                      "checked": result is not None, "note": note, "target": source.get("target"),
+                      **shown})
     return prior, unchanged
 
 
@@ -1633,9 +1647,10 @@ def cmd_draft(pr_url, tmp_dir, document, kind, lang, prior_doc, blocking_path=No
                  file: a file of the diff; body: anywhere else), selected, excluded_reason, text,
                  recommendation, and, for a gate, blocking
         prior    an earlier finding, from the verification in prior_doc: id, severity, blocking,
-                 state (verified or open), checked, whether the verification gave a result, note,
-                 and target, the comment that raised it, or null
-        waived   a finding prior recorded as withdrawn, which the preview lists and nothing posts
+                 state (one of PRIOR_STATES, waived only by a later edit), checked, whether the
+                 verification gave a result, note, and target, the comment that raised it, or null;
+                 for an undecided one also withdrawal, the basis of the judgment, location, and text
+        waived   a finding prior recorded as waived, which the preview lists and nothing posts
 
     blocking_path must be <tmp_dir>/blocking.jsonl, the single object
     {"findings": [{"id", "blocking"}]} by the IDs of document. A finding it does not name blocks.
@@ -1692,7 +1707,7 @@ def cmd_draft(pr_url, tmp_dir, document, kind, lang, prior_doc, blocking_path=No
         "selected_ids": [e["id"] for e in selected],
         "blocking_unjudged": [e["id"] for e in selected
                               if gate and e["doc_id"] not in judged],
-        "blocking_fallback": [p["id"] for p in prior if p["state"] == "open"
+        "blocking_fallback": [p["id"] for p in prior if p["state"] in ("open", "undecided")
                               and earlier.get(p["id"], {}).get("blocking") is None],
         "prior_ids": [p["id"] for p in prior], "unchanged": unchanged,
         "pr_body_path": write_pr_body(tmp_dir, view),
@@ -1712,6 +1727,10 @@ def gate_draft(path):
     return draft
 
 
+def undecided_ids(draft):
+    return [p["id"] for p in draft["prior"] if p["state"] == "undecided"]
+
+
 def location_path(finding):
     """The path of the file a finding is at, or None for one outside the files."""
     path = split_location(finding["location"] or "PR")[0]
@@ -1723,7 +1742,7 @@ def cmd_history(pr_url, tmp_dir):
     gate review of the viewer, numbered from 1 in the order submitted, and the draft is the last
     run. A finding belongs to the run whose review first posted it. needed is false, and nothing
     is written, when no finding of the last run can follow from one of an earlier run; reason
-    says why.
+    says why. An undecided finding is left out whole.
 
     history.jsonl, with run, the last run, and head_sha in the metadata line:
         run      run, commit (null when GitHub records none), submitted_at, url
@@ -1746,7 +1765,9 @@ def cmd_history(pr_url, tmp_dir):
     paths = {f"{name}_path": None for name in ("history", "changes", "head_files")}
     not_needed = {"needed": False, "directory": directory, **paths}
     current = [f for f in draft["findings"] if f["selected"] and not is_discussion(f)]
-    known = {fid: f for fid, f in earlier_findings(tmp_dir).items() if not is_discussion(f)}
+    undecided = undecided_ids(draft)
+    known = {fid: f for fid, f in earlier_findings(tmp_dir).items()
+             if fid not in undecided and not is_discussion(f)}
     left = {p["id"]: p["note"] for p in draft["prior"]
             if p["id"] in known and p["state"] == "open" and p["checked"] and p["note"]}
     if not current and not left:
@@ -1814,7 +1835,7 @@ def shows_open(text, fid):
         return False
     result = text[heading.end():].partition(": ")[2]
     return (FINDING_ID_RE.search(heading.group(1)).group() == fid
-            and not result.startswith(tuple(NOT_VERIFIED)))
+            and not result.startswith(NOT_FOUND_OPEN))
 
 
 def history_finding(finding, run_number, pr, prior=None):
@@ -2204,6 +2225,10 @@ def add_redesign(pr, draft, tmp_dir, spec_path):
         raise Error(f"{spec_path}: text and approach must be strings that are not blank")
     if not finding_ids_only(covers) or len(set(covers)) != len(covers):
         raise Error(f"{spec_path}: covers must list finding IDs, each once: {covers!r}")
+    undecided = [fid for fid in undecided_ids(draft) if fid in covers]
+    if undecided:
+        raise Error(f"{spec_path}: {', '.join(undecided)} was judged withdrawn, so the user must "
+                    "first decide whether it is; a redesign can cover it once its state is open")
     findings = {f["id"]: f for f in draft["findings"] if f["id"] in covers and f["selected"]
                 and not f.get("redesign") and not f.get("covered_by")}
     prior = {p["id"]: p for p in draft["prior"] if p["id"] in covers and p["state"] == "open"}
@@ -2253,6 +2278,14 @@ def undo_redesign(draft, fid):
                 record.update(state)
                 restored.append(record["id"])
     return {"undone": fid, "restored": restored}
+
+
+def check_states(draft):
+    """Refuses a state the verdict would not count."""
+    unknown = [f"{p['id']} ({p['state']!r})" for p in draft["prior"]
+               if p["state"] not in PRIOR_STATES]
+    if unknown:
+        raise Error(f"the state of {', '.join(unknown)} is none of {', '.join(PRIOR_STATES)}")
 
 
 def check_covers(draft):
@@ -2466,7 +2499,8 @@ def review_plan(draft, view):
     verdict = label = post_label = None
     conflict = draft["kind"] == "gate" and view.get("mergeable") == "CONFLICTING"
     if draft["kind"] == "gate":
-        open_prior = [p for p in draft["prior"] if p["state"] == "open" and p["blocking"]]
+        open_prior = [p for p in draft["prior"]
+                      if p["state"] in ("open", "undecided") and p["blocking"]]
         blocking = any(f["blocking"] for f in selected)
         verdict = "BLOCK" if blocking or open_prior or conflict else "PASS"
         label = verdict_label(draft, verdict)
@@ -2504,7 +2538,7 @@ def result_place(record):
     """Where the result of an earlier finding's verification goes out: "thread", as a reply in the
     thread that raised it, "body", in its line of the review body, or None with none to give.
     """
-    if record["state"] == "waived" or not record["checked"]:
+    if record["state"] in ("undecided", "waived") or not record["checked"]:
         return None
     return "thread" if (record["target"] or {}).get("kind") == "thread" else "body"
 
@@ -2529,10 +2563,11 @@ def prior_line(draft, record, labels, post):
     icon = {"verified": "✅", "waived": "➖"}.get(record["state"], "💬")
     waived = (labels["covered_by"].format(id=record["covered_by"]) if record.get("covered_by")
               else labels["waived"])
-    state = {"verified": labels["resolved"], "waived": waived}.get(
+    state = {"verified": labels["resolved"], "waived": waived,
+             "undecided": labels["withdrawal_unconfirmed"]}.get(
         record["state"], labels["unresolved" if record["checked"] else "not_verified"])
     link = (comment_link(draft.get("url"), record["target"], labels)
-            if record["state"] == "open" else "")
+            if record["state"] in ("open", "undecided") else "")
     note = shown_note(record, post) if result_place(record) == "body" else ""
     shown = " — ".join(part for part in (state, link, note) if part)
     return f"- {icon} **{record['id']}**{blocking_mark(record['blocking'], labels)}: {shown}"
@@ -2591,6 +2626,25 @@ def checked_size(text, what):
     return text
 
 
+def undecided_section(draft, labels):
+    """The lines of the preview that put the undecided findings to the user, if any."""
+    records = [p for p in draft["prior"] if p["state"] == "undecided"]
+    if not records:
+        return []
+    lines = [f"## {labels['undecided']}", ""]
+    for p in records:
+        lines += [f"- **{p['id']}**{blocking_mark(p['blocking'], labels)} "
+                  f"`{document_location(p['location'])}`: {document_text(p['text'])}",
+                  f"  - {basis_line(p, labels)}"]
+        if p["note"]:
+            lines.append(f"  - {labels['check_note']}: {document_text(p['note'])}")
+    return [*lines, "", labels["undecided_gate"], ""]
+
+
+def basis_line(record, labels):
+    return f"{labels['withdrawal_basis']}: {document_text(record['withdrawal']) or '—'}"
+
+
 def preview_review(draft, plan, post):
     labels = labels_for(shown_lang(draft, post))
     texts = messages(draft, plan, post)
@@ -2603,6 +2657,8 @@ def preview_review(draft, plan, post):
         lines += [labels["own_pr"], ""]
     if draft.get("comment_lang"):
         lines += [f"**{labels['comment_lang']}:** {draft['comment_lang']}", ""]
+    if not post:
+        lines += undecided_section(draft, labels)
     lines += [f"## {labels['body']}", "", texts["body"], ""]
     for place in ("inline", "file"):
         placed = [f for f in plan["selected"] if f["placement"] == place]
@@ -2623,12 +2679,12 @@ def preview_review(draft, plan, post):
             lines += [f"- {mark}**{f['id']}** `{f['location']}`: {f['excluded_reason'] or ''}"
                       for f in excluded if (f["severity"] in SERIOUS) == blocking]
     if draft.get("waived") and not post:
-        lines += ["", f"## {labels['withdrawn']}", ""]
-        lines += [withdrawn_line(f) for f in draft["waived"]]
+        lines += ["", f"## {labels['waived_earlier']}", ""]
+        lines += [waived_line(f) for f in draft["waived"]]
     return "\n".join(lines) + "\n", {
         "event": plan["event"], "verdict": plan["verdict"], "own_pr": plan["own_pr"],
         "selected": len(plan["selected"]), "comment_lang": draft.get("comment_lang"),
-        "wording_missing": wording_missing(draft),
+        "wording_missing": wording_missing(draft), "undecided": undecided_ids(draft),
     }
 
 
@@ -2652,9 +2708,25 @@ def validated_replies(data):
         ids = entry.setdefault("finding_ids", [])
         verified = entry.setdefault("verified", [])
         if (not finding_ids_only(ids) or not finding_ids_only(verified) or set(verified) - set(ids)
-                or not valid_results(entry)):
+                or not valid_results(entry) or not valid_withdrawal(data, entry)):
             raise Error(f"malformed reply: {entry!r}")
+    unsent = [reply_name(index, entry) for index, entry in enumerate(replies)
+              if entry.get("waived") and not entry["selected"]]
+    if unsent:
+        raise Error(f"{', '.join(unsent)} would not go out, so nothing would record that the "
+                    "finding is waived: set selected to true as well, or waived back to false")
     return replies
+
+
+def valid_withdrawal(data, entry):
+    """Whether a reply that asks the user about a withdrawal, if it is one, holds what its waived
+    text is made of: one finding, not verified, its result, and the language of the preview.
+    """
+    if "withdrawal" not in entry and "waived" not in entry:
+        return True
+    return (isinstance(entry.get("withdrawal"), str) and isinstance(entry.get("waived"), bool)
+            and "results" in entry and len(entry["finding_ids"]) == 1 and not entry["verified"]
+            and data.get("lang") in LABELS)
 
 
 def valid_results(entry):
@@ -2684,19 +2756,48 @@ def current_results(entry):
     return [r for r in entry["results"] if r.get("id") in entry["finding_ids"]]
 
 
-def reply_text(entry, post):
+def masked_code(visible):
+    """Visible text with each piece of code replaced by as many backticks, which keeps the offsets
+    and leaves no line start inside code.
+    """
+    # Only code still matches in visible text.
+    return HTML_COMMENT_RE.sub(lambda m: "`" * len(m.group(0)), visible)
+
+
+def quote_line(text):
+    """The last line of a text that is a quote outside code, or None."""
+    visible = without_comments(text).replace("\r\n", "\n")
+    starts = [m.start() for m in re.finditer(r"^> .*\S", masked_code(visible), re.M)]
+    return visible[starts[-1]:].split("\n", 1)[0].rstrip() if starts else None
+
+
+def waived_text(data, entry, post):
+    """The result that records that the user waived the finding of a reply. Its quote tells later
+    runs which problem it speaks of when the comment that raised the finding shows no ID.
+    """
+    labels = labels_for(shown_lang(data, post))
+    fid, result = entry["finding_ids"][0], current_results(entry)[0]
+    quote = (post and quote_line(entry.get("post_body") or "")) or result["quote"]
+    text = (f"➖ **{severity_of(fid)} {fid}**: "
+            f"{labels['waived_result'].format(sha=entry['commit'])}")
+    return f"{text}\n\n{quote}" if quote else text
+
+
+def reply_text(data, entry, post):
+    if entry.get("waived"):
+        return waived_text(data, entry, post)
     return (post and entry.get("post_body")) or entry["body"]
 
 
-def shown_reply(entry, post):
+def shown_reply(data, entry, post):
     """The reply's wording, with a heading for each finding ID it does not show."""
-    text = reply_text(entry, post)
+    text = reply_text(data, entry, post)
     headings = [f"**{severity_of(fid)} {fid}**" for fid in dict.fromkeys(entry["finding_ids"])]
     missing = [heading for heading in headings if heading not in text]
     return f"{', '.join(missing)}: {text}" if missing else text
 
 
-def reply_marks(reply):
+def reply_marks(data, reply):
     """The IDs of the blocking marks the reply would show, previewed or posted, and the fields of
     its wording that hold them.
     """
@@ -2704,7 +2805,7 @@ def reply_marks(reply):
     for field, post in (("body", False), ("post_body", True)):
         if post and not reply.get("post_body"):
             continue
-        shown = marks_in(shown_reply(reply, post))
+        shown = marks_in(shown_reply(data, reply, post))
         if shown:
             fields.append(field)
             ids += [fid for fid, _ in shown]
@@ -2716,11 +2817,11 @@ def reply_name(index, reply):
     return f"reply {index} ({reply['kind']}{target})"
 
 
-def check_reply_marks(replies):
+def check_reply_marks(data):
     """Refuses replies of which one that would go out shows a blocking mark, naming them all."""
     refused = []
-    for index, reply in enumerate(replies):
-        ids, fields = reply_marks(reply) if reply["selected"] else ([], [])
+    for index, reply in enumerate(validated_replies(data)):
+        ids, fields = reply_marks(data, reply) if reply["selected"] else ([], [])
         if ids:
             refused.append(f"{reply_name(index, reply)} would show blocking marks for "
                            f"{', '.join(ids)} in its {', '.join(fields)}")
@@ -2730,32 +2831,40 @@ def check_reply_marks(replies):
 
 def preview_replies(pr, data, viewer, post):
     replies = validated_replies(data)
+    undecided = [e for e in replies if "withdrawal" in e and not e["selected"]]
     lines = []
     for entry in replies:
         state = "" if entry["selected"] else " (not selected)"
         target = "" if entry["target_id"] is None else f" {entry['target_id']}"
         ids = ", ".join(entry["finding_ids"])
         lines += [f"## {entry['kind']}{target}{state}", "", f"Findings: {ids}", ""]
+        if "withdrawal" in entry and not post:
+            labels = labels_for(data["lang"])
+            lines += [basis_line(entry, labels), ""]
+            if entry in undecided:
+                lines += [labels["undecided_reply"], ""]
         if entry["verified"]:
             lines += [f"Verified: {', '.join(entry['verified'])}", ""]
         author = reply_author(pr, entry, viewer) if entry["selected"] else None
         if author:
             lines += [f"Mentions: @{author}", ""]
-        lines += [shown_reply(entry, post), ""]
+        lines += [shown_reply(data, entry, post), ""]
     return "\n".join(lines), {"replies": sum(e["selected"] for e in replies),
-                              "comment_lang": data.get("comment_lang")}
+                              "comment_lang": data.get("comment_lang"),
+                              "undecided": [e["finding_ids"][0] for e in undecided]}
 
 
 def post_differs(data, plan=None):
-    """The names messages gives, for a draft, or the IDs, for a replies file, of what goes out in
-    other wording than the preview's.
+    """The names messages gives, for a draft, or the IDs, for a replies file, of what goes out, or
+    would once the user decides, in other wording than the preview's.
     """
     if is_draft(data):
         shown, sent = messages(data, plan, False), messages(data, plan, True)
         return [name for name, text in shown.items() if sent[name] != text]
     ids = []
     for entry in data["replies"]:
-        if entry["selected"] and reply_text(entry, True) != entry["body"]:
+        if ((entry["selected"] or "withdrawal" in entry)
+                and reply_text(data, entry, True) != reply_text(data, entry, False)):
             ids += entry["finding_ids"] or [f"{entry['kind']} {entry['target_id']}"]
     return list(dict.fromkeys(ids))
 
@@ -2779,8 +2888,8 @@ def refuse_unpreviewed(data, plan=None):
 def cmd_preview(pr_url, path):
     """Writes <path minus .jsonl>-preview.md, what post would send in the preview's language, and
     <path minus .jsonl>-post.md, the same in the wording that goes out, which post_differs
-    compares. Records in the file, as previewed, the digest by which post refuses to send
-    anything else.
+    compares. undecided lists the findings judged withdrawn that wait for the user's decision.
+    Records in the file, as previewed, the digest by which post refuses to send anything else.
     """
     pr = checked_pr(pr_url)
     data = read_post_file(path)
@@ -2789,6 +2898,7 @@ def cmd_preview(pr_url, path):
                     "start")
     plan = None
     if is_draft(data):
+        check_states(data)
         check_covers(data)
         if not wording_missing(data):
             check_marks(data)
@@ -2796,7 +2906,7 @@ def cmd_preview(pr_url, path):
         text, summary = preview_review(data, plan, False)
         post_text, _ = preview_review(data, plan, True)
     else:
-        check_reply_marks(validated_replies(data))
+        check_reply_marks(data)
         viewer = view_pr(pr, require_open=False)["viewer"]
         text, summary = preview_replies(pr, data, viewer, False)
         post_text, _ = preview_replies(pr, data, viewer, True)
@@ -2907,7 +3017,7 @@ def merge_reply_wording(data, wording):
             for field, text in values.items():
                 check_results(reply, index, field, text)
         reply.update(values)
-        ids, _ = reply_marks(reply)
+        ids, _ = reply_marks(data, reply)
         if ids:
             raise Error(f"malformed wording: reply {index} would show blocking marks for "
                         f"{', '.join(ids)}")
@@ -2916,14 +3026,12 @@ def merge_reply_wording(data, wording):
 def check_results(reply, index, field, text):
     """Refuses a rewrite of a verification reply that drops what replies wrote of a result: body
     keeps each heading with its result sentence at the start of a line, and each quote, and
-    post_body, which may be translated, each heading and the commit. Either shows the headings
-    in order, with no other, counting only those that start a line outside code, after any
-    indent or list marker.
+    post_body, which may be translated, each heading and the commit, and a quote when the reply has
+    a withdrawal, which waived_text takes it from. Either shows the headings in order, with no
+    other, counting only those that start a line outside code, after any indent or list marker.
     """
     visible = without_comments(text).replace("\r\n", "\n")
-    # Only code still matches in visible text; masking it keeps the offsets and leaves no line
-    # start inside code.
-    masked = HTML_COMMENT_RE.sub(lambda m: "`" * len(m.group(0)), visible)
+    masked = masked_code(visible)
     results = current_results(reply)
     found = list(RESULT_LINE_RE.finditer(masked))
     heads = [r["head"] for r in results]
@@ -2936,6 +3044,8 @@ def check_results(reply, index, field, text):
         quote = result.get("quote") and without_comments(result["quote"]).rstrip()
         if field == "post_body":
             lost = None if reply["commit"] in segment else f"the commit {reply['commit']}"
+            if quote and "withdrawal" in reply and not quote_line(text):
+                lost = lost or "its quote"
         elif f"\n{result['head']}: {result['result']}" not in f"\n{visible}":
             lost = "its result sentence at the start of a line"
         elif quote and f"\n{quote}" not in f"\n{segment}":
@@ -3205,7 +3315,7 @@ def post_replies(pr, path, data):
     view = view_pr(pr, require_open=False)
     in_threads, outside = [], []
     for index, entry in replies:
-        text = shown_reply(entry, True)
+        text = shown_reply(data, entry, True)
         if entry["kind"] == "thread":
             name = reply_name(index, entry)
             in_threads.append((name, entry["target_id"], checked_size(text, name)))
@@ -3613,9 +3723,9 @@ def result_of(fid, verified, note, labels, short):
     return {"id": fid, "head": head, "result": result, "text": text, "verified": verified}
 
 
-def reply_of(kind, target_id, results, short):
-    """A reply record of the results, each quoted outside threads."""
-    quotes = [f"> {r['quote']}" if kind != "thread" and r["quote"] else None for r in results]
+def reply_of(kind, target_id, results, short, quoted):
+    """A reply record of the results, each with its quote when quoted."""
+    quotes = [f"> {r['quote']}" if quoted and r["quote"] else None for r in results]
     return {"kind": kind, "target_id": target_id, "finding_ids": [r["id"] for r in results],
             "body": "\n\n".join(r["text"] + (f"\n\n{quote}" if quote else "")
                                 for r, quote in zip(results, quotes)),
@@ -3625,13 +3735,23 @@ def reply_of(kind, target_id, results, short):
 
 
 def grouped_replies(results, short):
-    """The replies of the results, each with its finding's target and quote: one in the thread of
-    each finding raised in a thread, then one outside threads for all the others.
+    """The replies of the results, each with its finding's target, quote, and withdrawal: one in the
+    thread of each finding raised in a thread, then one outside threads for all the others, and last
+    one for each finding judged withdrawn and not resolved, which waits for the user's decision.
     """
-    replies = [reply_of("thread", r["target"]["id"], [r], short)
-               for r in results if r["target"]["kind"] == "thread"]
-    outside = [r for r in results if r["target"]["kind"] != "thread"]
-    return replies + ([reply_of("issue", None, outside, short)] if outside else [])
+    asked = [r for r in results if r["withdrawal"] is not None and not r["verified"]]
+    settled = [r for r in results if r not in asked]
+    replies = [reply_of("thread", r["target"]["id"], [r], short, False)
+               for r in settled if r["target"]["kind"] == "thread"]
+    outside = [r for r in settled if r["target"]["kind"] != "thread"]
+    replies += [reply_of("issue", None, outside, short, True)] if outside else []
+    for r in asked:
+        in_thread = r["target"]["kind"] == "thread"
+        replies.append({
+            **reply_of("thread" if in_thread else "issue", r["target"]["id"] if in_thread else None,
+                       [r], short, True),
+            "selected": False, "withdrawal": r["withdrawal"], "waived": False})
+    return replies
 
 
 def gate_replies(draft, post):
@@ -3646,7 +3766,8 @@ def gate_replies(draft, post):
 def cmd_replies(pr_url, tmp_dir, document, lang):
     """Writes <tmp_dir>/replies.jsonl, a replies file, from the verification in document and the
     targets in <tmp_dir>/prior.jsonl. A replies file is a record file with no kind in its
-    metadata line, whose reply records, whether made here or by /cgh:respond, hold:
+    metadata line, which holds lang, the preview's language, when made here. Its reply records,
+    whether made here or by /cgh:respond, hold:
 
         kind, target_id  thread, review, or issue_comment with the ID of the comment it answers, or
                          issue with null for one outside threads that answers no single comment
@@ -3656,6 +3777,10 @@ def cmd_replies(pr_url, tmp_dir, document, lang):
         verified         those of finding_ids it marks verified
         commit, results  written here alone: the short SHA, and id, head, result, and quote of each
                          finding, by which wording checks that a rewrite drops nothing
+        withdrawal, waived
+                         only for a finding judged withdrawn and not resolved: the basis of the
+                         judgment, and whether the user waived it, which puts waived_text in place
+                         of the body. Until the user decides, selected and waived are false.
     """
     pr = checked_pr(pr_url)
     header, findings = checked_document(pr, document)
@@ -3677,10 +3802,11 @@ def cmd_replies(pr_url, tmp_dir, document, lang):
             unchanged.append(fid)
             continue
         results.append({**result_of(fid, verified, note, labels, short),
-                        "target": source["target"], "quote": finding_quote(source)})
+                        "target": source["target"], "quote": finding_quote(source),
+                        "withdrawal": source.get("withdrawal")})
     replies = grouped_replies(results, short)
     path = os.path.join(tmp_dir, "replies.jsonl")
-    write_records(path, {"replies": replies}, REPLIES)
+    write_records(path, {"lang": lang, "replies": replies}, REPLIES)
     return {"path": path, "replies": len(replies), "unverified": unverified,
             "unchanged": unchanged,
             "pr_body_path": write_pr_body(tmp_dir, view_pr(pr, require_open=False))}
